@@ -88,3 +88,51 @@ def test_format_for_style_truncates_to_max_length():
 
     assert len(formatted) == 20
     assert formatted.endswith("…")
+
+
+async def test_voice_upload_joins_the_web_chat_customer_and_conversation(session, monkeypatch):
+    """A voice note from the web chat window must land in the same customer
+    and conversation as typed messages from that browser session."""
+    import uuid
+
+    from app.ingress.pipeline import ingest_message
+    from app.ingress.voice import voice_upload
+
+    monkeypatch.setattr("app.ingress.voice.settings.voice_enabled", True)
+    monkeypatch.setattr(
+        "app.channels.voice.transcribe", AsyncMock(return_value="and where is my refund")
+    )
+    monkeypatch.setattr("app.ingress.voice.enqueue_handle_message", AsyncMock())
+    monkeypatch.setattr("app.ingress.voice.VoiceAdapter", lambda: VoiceAdapter(redis=AsyncMock()))
+
+    sess_id = f"voice-test-{uuid.uuid4()}"
+    typed = await ingest_message(
+        session, channel="web", external_thread_id=sess_id, sender_external_id=sess_id,
+        text="where is my order", external_message_id=f"{sess_id}-typed", raw_payload={},
+    )
+    conversation_id = typed.conversation_id
+    await session.commit()
+
+    class FakeUpload:
+        content_type = "audio/webm"
+
+        async def read(self):
+            return b"audio"
+
+    result = await voice_upload(session_id=sess_id, file=FakeUpload(), session=session)
+    assert result == {"transcript": "and where is my refund"}
+
+    from sqlalchemy import select
+
+    from app.models import Message
+
+    voice_msg = (
+        await session.execute(
+            select(Message).where(
+                Message.conversation_id == conversation_id,
+                Message.direction == "inbound",
+                Message.body == "and where is my refund",
+            )
+        )
+    ).scalar_one()
+    assert voice_msg.channel == "web"

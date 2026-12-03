@@ -19,6 +19,7 @@ from app.voice.stt import TranscriptionError
 from app.workers.queue import enqueue_handle_message
 
 router = APIRouter(prefix="/channels/voice", tags=["channels"])
+WEB_CHANNEL = "web"
 logger = get_logger(__name__)
 
 
@@ -47,18 +48,25 @@ async def voice_upload(
         logger.warning("voice_transcription_failed", session_id=session_id, error=str(exc))
         raise HTTPException(502, "could not transcribe voice note - please try again") from exc
 
+    # Ingested as channel "web", not "voice": the note comes from the web chat
+    # window, whose session is registered under channel "web". Identity and
+    # conversation are both keyed by channel, so under "voice" the same
+    # browser session became a new anonymous customer in a separate
+    # conversation - no orders, no history, replies out of context. The raw
+    # payload still records that it arrived as audio.
     message = await ingest_message(
         session,
-        channel=inbound.channel,
+        channel=WEB_CHANNEL,
         external_thread_id=inbound.external_thread_id,
         sender_external_id=inbound.sender_external_id,
         text=inbound.text,
         external_message_id=inbound.external_message_id,
-        raw_payload=inbound.raw,
+        raw_payload={**inbound.raw, "modality": "voice"},
     )
+    message_id = message.id if message is not None else None
     await session.commit()
 
-    if message is not None:
-        await enqueue_handle_message(message.id)
+    if message_id is not None:
+        await enqueue_handle_message(message_id)
 
     return {"transcript": inbound.text}
