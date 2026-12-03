@@ -1,80 +1,150 @@
-# High-level architecture, for a first read. Explained in
-# docs/architecture-overview.md.
-# Render with:
-#   d2 docs/architecture-overview.d2 docs/architecture-overview.svg
+# System architecture, for a first read. Explained in
+# docs/architecture-overview.md. Icons live in docs/icons/.
+# Render with (from docs/):
+#   d2 architecture-overview.d2 architecture-overview.svg
+#   d2 architecture-overview.d2 architecture-overview.png
 
 vars: {
   d2-config: {
-    theme-id: 302
+    theme-id: 0
     layout-engine: elk
-    pad: 40
+    pad: 30
   }
 }
 
 direction: down
 
-title: |md
-  # How a support message gets answered
-| {near: top-center}
-
-customer: Customer {shape: person}
-
-channels: Channels {
-  label: "Channels\nweb chat · WhatsApp · email · voice"
+classes: {
+  logo: {shape: image; width: 56; height: 56; style.font-size: 15}
+  group: {style: {fill: "#f8fafc"; stroke: "#cbd5e1"; border-radius: 10; font-size: 18; bold: true}}
+  step: {style: {fill: "#ffffff"; stroke: "#0f766e"; border-radius: 8; font-size: 14}}
+  gate: {style: {fill: "#fff7ed"; stroke: "#c2410c"; border-radius: 8; font-size: 14}}
+  box: {style: {fill: "#ffffff"; stroke: "#64748b"; border-radius: 8; font-size: 14}}
+  table: {shape: cylinder; width: 290; height: 170; style: {fill: "#eff6ff"; stroke: "#336791"; font-size: 14}}
+  human: {style: {stroke: "#c2410c"; font-color: "#c2410c"}}
+  data: {style: {stroke: "#336791"; font-color: "#336791"}}
 }
 
-intake: Intake {
-  label: "Intake\nsave the message, drop duplicates,\nput it in the queue"
-}
+# Three rows stacked. Grids keep each row horizontal (elk alone cannot).
+grid-columns: 1
+grid-gap: 150
 
-agent: AI agent {
-  direction: down
+# ---------- Row 1: message comes in, plus who the agent talks to ----------
+row1: "" {
+  style.opacity: 0
+  grid-rows: 1
+  grid-gap: 120
 
-  understand: "1. Understand\nwhat does the customer want?"
-  safety: "2. Safety check\nlegal? distress? asked for a human?\ntoo unclear?" {shape: diamond}
-  pick: "3. Pick the experts\nfixed table, no AI guessing"
-  search: "4. Search help articles"
-  experts: "5. Experts work in parallel" {
-    orders: Orders
-    delivery: Delivery
-    payments: Payments
-    note: "look up real data\npropose actions, change nothing\nmax 5 lookups" {shape: page}
+  intake: "1. Message comes in (no AI here)" {
+    class: group
+    grid-rows: 1
+    grid-gap: 70
+
+    customer: Customer {class: logo; icon: ./icons/user.svg}
+
+    channels: Channels {
+      class: group
+      style.fill: "#ffffff"
+      grid-rows: 2
+      grid-gap: 20
+      web: Web chat {class: logo; icon: ./icons/react.svg}
+      whatsapp: WhatsApp {class: logo; icon: ./icons/whatsapp.svg}
+      email: Email {class: logo; icon: ./icons/gmail.svg}
+      voice: Voice note {class: logo; icon: ./icons/mic.svg}
+    }
+
+    api: "API (FastAPI)" {
+      class: group
+      style.fill: "#ffffff"
+      icon: ./icons/fastapi.svg
+      grid-columns: 1
+      grid-gap: 8
+      save: save raw message to Postgres {class: box}
+      dedupe: drop duplicates {class: box}
+      identity: find the customer {class: box}
+      pii: hide personal data {class: box}
+    }
+
+    queue: "Redis queue\n(arq)" {class: logo; icon: ./icons/redis.svg}
+
+    customer -> channels
+    channels -> api
+    api -> queue
   }
-  settle: "6. Settle disagreements\nrule table in code" {shape: diamond}
-  act: "7. Carry out actions\nrules checked again"
-  write: "8. Write the reply"
-  check: "9. Fact-check the reply\nis every claim backed by data?" {shape: diamond}
 
-  understand -> safety
-  safety -> pick: ok
-  safety -> write: unclear, ask a question {style.stroke-dash: 3}
-  pick -> search -> experts -> settle
-  settle -> act: agreed
-  act -> write -> check
-  write <- check: fix it (up to 2 tries) {style.stroke-dash: 3}
+  llm: LLM {
+    class: group
+    grid-columns: 1
+    grid-gap: 8
+    gemini: Gemini {class: logo; icon: ./icons/gemini.svg}
+    groq: Groq as backup {class: box}
+  }
+
+  console: Human console {
+    class: group
+    icon: ./icons/headset.svg
+    style.stroke: "#c2410c"
+    grid-columns: 1
+    grid-gap: 8
+    queue: handoff queue {class: box}
+    approvals: refund approvals {class: box}
+    reply: reply to customer {class: box}
+    back: hand back to AI {class: box}
+  }
 }
 
-tools: Business tools {
-  label: "Business tools\nonly this customer's data\n+ hard rules (refund limits,\nreturn windows)"
+# ---------- Row 2: the agent ----------
+agent: "2. Worker runs the AI agent (LangGraph, one graph for every channel). Orange steps can hand off to a person." {
+  class: group
+  icon: ./icons/langgraph.svg
+  grid-rows: 1
+  grid-gap: 45
+
+  prepare: "prepare\n\nload ticket\nand history" {class: step}
+  classify: "classify\n\nwhat does the\ncustomer want?" {class: step}
+  hard_route: "hard_route\n\nlegal, distress,\nasked for a human?" {class: gate}
+  supervisor: "supervisor\n\npick 1-2\nspecialists" {class: step}
+  retrieve: "retrieve\n\nsearch help\narticles" {class: step}
+  specialists: "specialists (in parallel)" {
+    class: step
+    grid-columns: 1
+    grid-gap: 10
+    orders: orders {class: step}
+    logistics: logistics {class: step}
+    payments: payments {class: step}
+  }
+  reconcile: "reconcile\n\nsettle conflicts\nwith a rule table" {class: gate}
+  commit: "commit\n\ncarry out the\nagreed actions" {class: step}
+  answer: "answer\n\nwrite the reply" {class: step}
+  verify: "verify\n\nis every claim\nbacked by data?" {class: gate}
+
+  prepare -> classify -> hard_route -> supervisor -> retrieve -> specialists -> reconcile -> commit -> answer -> verify
 }
 
-db: Database {shape: cylinder}
+# ---------- Row 3: one database ----------
+db: "3. One database" {
+  class: group
+  label.near: bottom-center
+  grid-rows: 1
+  grid-gap: 110
 
-human: Human support agent {
-  shape: person
+  pg: "PostgreSQL 18\n+ pgvector" {class: logo; icon: ./icons/postgres.svg; width: 90; height: 90}
+
+  support: "Tickets + messages\n\nraw_events, messages,\ntickets, customers" {class: table}
+  kb: "Help articles\n\nvectors + full-text" {class: table}
+  commerce: "Business data\n\norders, shipments,\npayments, refunds" {class: table}
+  trace: "Run trace\n\nagent_runs, agent_steps,\ntool_calls, checkpoints" {class: table}
 }
 
-customer <-> channels: message in, reply out
-channels -> intake
-intake -> agent.understand
-agent.experts -> tools: look up
-agent.act -> tools: do
-tools -> db
+# ---------- Flow between rows ----------
+row1.intake.queue -> agent: one job per message
+agent -> row1.intake.channels: checked reply, same channel {style.stroke-width: 3; style.stroke: "#0f766e"; style.font-color: "#0f766e"}
 
-agent.safety -> human: needs a person
-agent.settle -> human: no rule fits
-agent.check -> human: still not backed
-agent.write <- human: hand back with a note {style.stroke-dash: 3}
+agent -> row1.llm: "classify, specialists,\nanswer, verify"
+agent <-> row1.console: "needs a person /\nhand back with a note" {class: human}
 
-agent.check -> channels: checked reply
-channels <- human: or replies directly {style.stroke-dash: 3}
+agent.prepare -> db.support: read {class: data}
+agent.retrieve -> db.kb: search {class: data}
+agent.specialists -> db.commerce: "read through tools\n(this customer only)" {class: data}
+agent.commit -> db.commerce: "write through\nauthorize()" {class: data}
+agent -> db.trace: every step saved {class: data}

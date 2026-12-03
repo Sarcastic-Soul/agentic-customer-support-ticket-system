@@ -76,7 +76,7 @@ make dev                      # api + worker + frontend
 | http://localhost:5173/admin | Tickets with the AI's reasoning, metrics, help articles |
 | http://localhost:8000/docs | API docs |
 
-Other commands: `make eval` (score the agent on 55 test tickets), `make test`,
+Other commands: `make eval` (score the agent on 72 test tickets), `make overnight` (all benchmarks, see below), `make test`,
 `make e2e` (browser tests), `make langfuse` (optional tracing UI on :3001).
 
 ## Real channels
@@ -91,12 +91,21 @@ real thing:
 | WhatsApp | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio sandbox + a public tunnel to `/channels/whatsapp/webhook` |
 | Email | `EMAIL_ENABLED=true`, `SUPPORT_EMAIL`, `SUPPORT_EMAIL_APP_PASSWORD` | a Gmail address with an app password |
 
+## Proof runs
+
+`make overnight` runs, one after another: our 72 test tickets, 135 public
+Bitext customer-support messages, the τ²-bench retail benchmark (113 of 114
+tasks, 1 try then 3 tries per task), and the same 72 tickets without the
+fact-check step. Reports land in `eval/reports/`. It takes hours on free tiers.
+
 ## Stack
 
 Python 3.13, FastAPI, LangGraph, async SQLAlchemy + Alembic, PostgreSQL 18 +
-pgvector, Redis + `arq`, Vite + React 19 + TanStack. AI: Gemini
-`gemini-3.5-flash-lite`, with Groq `openai/gpt-oss` as fallback and as the eval
-judge. Local embeddings (`bge-small-en-v1.5`) and reranker (flashrank). Model
+pgvector, Redis + `arq`, Vite + React 19 + TanStack. AI: Gemini Decision 1
+picks the intent; DeepSeek (via TokenRouter) runs every other step, with Groq
+`openai/gpt-oss-120b` as fallback; Gemma 4 is the eval judge. Each step has an
+ordered fallback list
+([decision 0009](docs/decisions/0009-decision-model-and-role-routes.md)). Local embeddings (`bge-small-en-v1.5`) and reranker (flashrank). Model
 names live only in `.env`.
 
 ## License

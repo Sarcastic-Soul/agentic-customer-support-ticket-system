@@ -45,6 +45,9 @@ business domain, inside the graph.
   | action | carrier investigation + return | `investigation_before_return` |
   | action | cancel + return | `cancel_over_return` |
   | action | return + refund | `return_covers_refund` |
+  | action | cancel + item swap / address change / exchange | `cancel_over_item_change`, `cancel_over_address_change`, `cancel_over_exchange` |
+  | action | carrier investigation + exchange | `investigation_before_exchange` |
+  | none | item swap + address, item swap + refund, address + refund | `_INDEPENDENT`: both are committed |
   | action | two refunds, each under the ceiling, together over it | `combined_refund_over_ceiling`: both go to the approval queue |
   | action | any pair the table doesn't cover | escalate `agent_conflict` (P2) with both sides in the packet |
 

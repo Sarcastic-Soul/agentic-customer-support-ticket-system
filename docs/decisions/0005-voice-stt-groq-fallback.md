@@ -7,8 +7,9 @@
 The original plan was a three-tier STT design: NVIDIA
 Parakeet TDT 0.6B v3 local primary, `faster-whisper` (`distil-large-v3`) local
 fallback for other languages, and Groq's hosted `whisper-large-v3` only "if
-local inference is too slow on the demo machine". `config.py` already
-scaffolds all three (`stt_primary`, `stt_fallback`, `stt_api_fallback`).
+local inference is too slow on the demo machine". `config.py` used to
+scaffold all three. Only `stt_api_fallback` is kept; the two local-model settings were
+removed (see "Later cleanup" below).
 
 Measured on the actual build machine before writing any code: `free -h`
 showed **~650MB free RAM with ~4.7GB of swap already in use**, and no GPU
@@ -30,9 +31,8 @@ dependency (`httpx` was already a dependency). Verified live against the real
 Groq API with a synthesized speech clip - transcription round-trip works and
 returns correct text.
 
-`stt_primary` and `stt_fallback` are left as documented-but-unimplemented
-config, same as this project already tolerates `reranker_enabled` existing
-before it's wired up. Not a redesign of the documented architecture - the
+`stt_primary` and `stt_fallback` were left as documented-but-unimplemented
+config until the cleanup below removed them. Not a redesign of the documented architecture - the
 docs already named the API path as the sanctioned fallback for exactly this
 situation, this just uses it as the primary path given the measured
 constraints of this machine, rather than as a rarely-hit escape hatch.
@@ -43,9 +43,13 @@ constraints of this machine, rather than as a rarely-hit escape hatch.
   set; `voice_enabled=False` by default keeps this fully opt-in, matching
   `email_enabled`'s pattern.
 - No offline/air-gapped voice demo path exists. If that's ever needed, the
-  `stt_primary`/`stt_fallback` config fields are already there to swap in a
-  local engine behind the same `transcribe()` signature - on a machine that
+  local engine would be added back as config and swapped in behind the same `transcribe()` signature - on a machine that
   actually has the RAM and, ideally, a GPU for it.
 - This machine's resource numbers are a point-in-time measurement, not a
   permanent property of "the demo machine" in general - re-measure before
   assuming this decision still holds on different hardware.
+
+## Later cleanup
+
+`STT_PRIMARY`, `STT_FALLBACK` and `TTS_VOICE` were never read by the code. They were
+removed from `config.py`, `.env.example` and `.env`. `STT_API_FALLBACK` stays.

@@ -26,14 +26,16 @@ decisions before "fixing" something that looks odd.
 - **Agent:** one LangGraph graph (below). Three specialists - orders,
   logistics, payments - propose writes; `reconcile` settles conflicts in code;
   `commit` runs them through `authorize()`; `verify` checks groundedness before
-  any reply goes out. Hybrid retrieval (pgvector + full-text, RRF, flashrank
+  any reply goes out. Orders also covers item swaps before shipping, exchanges
+  after delivery, and delivery/profile address changes
+  (`tools/changes.py`, `docs/decisions/0010-order-changes.md`). Hybrid retrieval (pgvector + full-text, RRF, flashrank
   rerank) over the KB.
 - **Fewer handoffs:** refunds over the ceiling go to an approval queue instead
   of a full handoff; the agent asks up to 2 clarifying questions before giving
   up; a human can hand a ticket back to the AI with a note.
 - **Console/admin (frontend):** ticket queue, ticket detail with transcript and
   run trace ("why did the AI do that"), approvals, metrics, KB editor, login.
-- **Eval:** `eval/run_eval.py` over 55 cases in `eval/dataset/tickets.jsonl`
+- **Eval:** `eval/run_eval.py` over 72 cases in `eval/dataset/tickets.jsonl`
   (outcome, tool, groundedness, LLM judge, ablations, confidence sweep);
   promptfoo regression for the classify and verify prompts; optional Langfuse
   tracing; Redis LLM response cache for reruns.
@@ -135,6 +137,7 @@ make test      # backend pytest
 make lint      # ruff check app
 make docker-up # = docker compose up -d --build: whole stack, seeds on first boot
 make eval      # python eval/run_eval.py (LLM cache on; --no-cache for latency)
+make overnight # scripts/overnight_eval.sh: our cases, Bitext, tau2-bench, no-verify ablation
 make promptfoo # prompt regression: classify + verify prompts (eval/promptfoo/)
 make e2e       # Playwright browser tests, API mocked (frontend/e2e/)
 make langfuse  # optional self-hosted tracing UI on :3001
@@ -190,8 +193,9 @@ backend/
     tools/                    order/logistics/transaction tools; context.py = ToolContext;
                               registry.py wraps each tool with authorize() + tool_calls logging
     rag/                      chunk, embed (fastembed bge-small), ingest, search (hybrid), rerank
-    llm/                      registry.py (provider + fallback, model ids from .env), roles,
-                              cache (Redis), pricing, stub (offline fake model)
+    llm/                      registry.py (per-role routes / provider + fallback, model ids
+                              from .env), decision.py (Gemini Decisions API, used by classify),
+                              roles, cache (Redis), pricing, stub (offline fake model)
     models/                   SQLAlchemy: commerce, support, escalation, kb, observability
     db/session.py             asyncpg engine + sessions
     seed/                     data.py (synthetic customers/orders/KB), run.py (`make seed`),
@@ -209,7 +213,9 @@ frontend/
   src/lib/                    API clients (api, console-api, admin-api, auth-api), helpers
   e2e/                        Playwright specs with mocked API (mocks.ts)
 eval/
-  run_eval.py                 harness; dataset/tickets.jsonl (55 cases); reports/ (JSON output)
+  run_eval.py                 harness; dataset/tickets.jsonl (72 cases); reports/ (JSON output)
+  public/                     Bitext public dataset adapter + runner (run_bitext.py)
+  tau2/                       tau2-bench retail runner (own DB support_tau2)
   promptfoo/                  classify + verify prompt regression
 scripts/demo_scenario.py      automated half of the escalation demo
 docs/                         REPORT, agent-orchestration, architecture-overview, decisions/
@@ -233,8 +239,11 @@ docker-compose.langfuse.yml   optional Langfuse on :3001
 - Use LangGraph's `StateGraph` directly, not LangChain's `create_agent()` — this
   project needs mid-execution interrupts, which is exactly where LangChain's own
   docs say to drop down.
-- Free-tier ceiling: Groq `openai/gpt-oss-120b` is 30 RPM / 1000 RPD / 200k TPD,
-  **per organization, not per key**. One conversation is 3-5 LLM calls.
+- Free-tier ceilings: Groq `openai/gpt-oss-120b` is 30 RPM / 1000 RPD / 200k TPD,
+  **per organization, not per key**. Gemini `gemini-3.5-flash-lite` is 15 RPM /
+  500 RPD, `gemini-decision-1` 200 RPM / 10K RPD (per project). TokenRouter's free
+  DeepSeek has no stated limit but rejects calls under load (429). One
+  conversation is 3-5 LLM calls.
 
 ## Conventions
 

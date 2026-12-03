@@ -71,8 +71,8 @@ set of tools. It cannot call a tool outside its set.
 
 | Specialist | Handles | Tools it can use |
 |---|---|---|
-| **Orders** | cancel, change, return | look up orders, check if cancellable, **cancel**, check if returnable, **start a return** |
-| **Delivery** | where is it, late, damaged, missing | look up orders, track shipment, **open a carrier investigation**, check if returnable, **start a return** |
+| **Orders** | cancel, change, return, exchange, address | look up orders, check if cancellable, **cancel**, check if returnable, **start a return**, see what can be changed, **swap items** (before shipping), **exchange** (after delivery), **change delivery address**, **change profile address** |
+| **Delivery** | where is it, late, damaged, missing | look up orders, track shipment, **open a carrier investigation**, check if returnable, **start a return**, see what can be changed, **exchange** |
 | **Payments** | refund status, refund request, failed payment, invoice, billing dispute | look up payments, refund status, explain a failed payment, **request a refund**, make an invoice |
 
 Bold tools change something. The table lives in `backend/app/agent/specialists.py`.
@@ -129,6 +129,12 @@ the same item. It is done once.
 | Carrier investigation | Refund | The investigation ends in a replacement or refund |
 | Carrier investigation | Return | You can't return a parcel that never arrived |
 | Return | Refund | The refund follows once the item is back |
+| Cancel | Item swap, address change, exchange | A cancelled order has nothing left to change |
+| Carrier investigation | Exchange | Settle where the parcel is first |
+
+Some pairs on one order don't clash and both go ahead: item swap + address
+change, item swap + refund, address change + refund. Any other pair the table
+doesn't know (for example exchange + return) goes to a person.
 
 The reply explains what was dropped and why, using wording from the help
 articles so the fact-check can confirm it.
