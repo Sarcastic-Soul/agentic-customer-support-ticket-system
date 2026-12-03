@@ -20,7 +20,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     """Upgrade schema."""
-    pass
+    # Extensions used by later migrations (citext emails, pgvector embeddings).
+    op.execute("CREATE EXTENSION IF NOT EXISTS citext")
+    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
 
 
 def downgrade() -> None:
