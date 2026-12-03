@@ -328,17 +328,35 @@ async def judge_case(case: dict, result: dict) -> JudgeVerdict | None:
 
 
 async def run_all(
-    cases: list[dict], *, ablation: str | None, skip_judge: bool, run_tag: str
+    cases: list[dict], *, ablation: str | None, skip_judge: bool, run_tag: str,
+    retries: int = 0,
 ) -> list[dict]:
     settings.eval_ablation = ablation
     rows = []
     for case in cases:
         start = time.monotonic()
-        try:
-            result = await run_case(case, run_tag=run_tag)
-        except Exception as exc:  # noqa: BLE001 - one bad case must not kill the run
-            rows.append({"case": case, "error": str(exc)})
-            print(f"  [ERROR] {case['id']}: {exc}", file=sys.stderr)
+        result = None
+        for attempt in range(retries + 1):
+            # A retry is a fresh conversation: new tag, so ingress dedupe
+            # doesn't fold it into the failed attempt's messages.
+            tag = run_tag if attempt == 0 else f"{run_tag}-retry{attempt}"
+            try:
+                result = await run_case(case, run_tag=tag)
+                break
+            except AllProvidersFailedError as exc:
+                # Provider outage/overload, not an agent mistake: try again
+                # after a pause. Any other exception is a real error.
+                print(f"  [RETRY {attempt + 1}/{retries}] {case['id']}: all providers failed",
+                      file=sys.stderr)
+                last_exc: Exception = exc
+                if attempt < retries:
+                    await asyncio.sleep(30 * (attempt + 1))
+            except Exception as exc:  # noqa: BLE001 - one bad case must not kill the run
+                last_exc = exc
+                break
+        if result is None:
+            rows.append({"case": case, "error": str(last_exc)})
+            print(f"  [ERROR] {case['id']}: {last_exc}", file=sys.stderr)
             continue
 
         det = score_deterministic(case, result)
@@ -455,6 +473,11 @@ async def main() -> None:
     parser.add_argument("--sweep-confidence", action="store_true")
     parser.add_argument("--skip-judge", action="store_true")
     parser.add_argument("--bucket", default=None, help="only run cases from one bucket")
+    parser.add_argument("--ids", default=None, help="comma-separated case ids to run")
+    parser.add_argument(
+        "--retries", type=int, default=0,
+        help="re-run a case up to N times when every LLM provider failed (outage, not a miss)",
+    )
     parser.add_argument(
         "--sweep-only", action="store_true",
         help="skip the config loop (full/ablations) - just run --sweep-confidence",
@@ -473,6 +496,9 @@ async def main() -> None:
     cases = load_cases()
     if args.bucket:
         cases = [c for c in cases if c["bucket"] == args.bucket]
+    if args.ids:
+        wanted = {i.strip() for i in args.ids.split(",") if i.strip()}
+        cases = [c for c in cases if c["id"] in wanted]
     if args.limit:
         cases = cases[: args.limit]
 
@@ -481,6 +507,10 @@ async def main() -> None:
           f"classify={settings.model_classify}, verify={settings.model_verify}, "
           f"judge={settings.judge_model}")
     print(f"LLM cache: {'on' if settings.llm_cache_enabled else 'off'}")
+    print(f"Classify engine: {settings.classify_engine}")
+    for role in ("classify", "reason", "specialist", "verify", "summarize", "judge"):
+        if route := getattr(settings, f"route_{role}"):
+            print(f"Route {role}: {route}")
 
     report: dict = {
         "generated_at": datetime.now(UTC).isoformat(),
@@ -492,6 +522,12 @@ async def main() -> None:
             "verify": settings.model_verify,
             "judge": settings.judge_model,
         },
+        # What actually ran: routes override the model_* ids above when set.
+        "routes": {
+            role: getattr(settings, f"route_{role}")
+            for role in ("classify", "reason", "specialist", "verify", "summarize", "judge")
+        },
+        "classify_engine": settings.classify_engine,
         "runs": {},
     }
 
@@ -511,7 +547,8 @@ async def main() -> None:
         ablation = None if config_name == "full" else config_name
         print(f"\n=== Running config: {config_name} ({len(cases)} cases) ===")
         rows = await run_all(
-            cases, ablation=ablation, skip_judge=args.skip_judge, run_tag=config_name
+            cases, ablation=ablation, skip_judge=args.skip_judge, run_tag=config_name,
+            retries=args.retries,
         )
         summary = summarize(rows)
         print_table(config_name, summary)

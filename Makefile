@@ -1,4 +1,4 @@
-.PHONY: up down migrate seed ingest dev api worker frontend demo eval test lint docker-up docker-down \
+.PHONY: up down migrate seed ingest dev api worker frontend demo eval overnight test lint docker-up docker-down \
 	langfuse langfuse-down promptfoo e2e
 
 BACKEND=cd backend && . .venv/bin/activate &&
@@ -59,6 +59,11 @@ demo:
 # make eval ARGS="--all-ablations --sweep-confidence"
 eval:
 	$(BACKEND) python ../eval/run_eval.py $(ARGS)
+
+# Overnight proof run: our cases, Bitext, tau2-bench retail, no-verify ablation.
+# Sequential on purpose (free tiers reject parallel load). See the script header.
+overnight:
+	scripts/overnight_eval.sh
 
 # Prompt regression checks (eval/promptfoo/) - classify and verify prompts
 # against fixed cases, through the same app/llm/registry.py the agent uses.

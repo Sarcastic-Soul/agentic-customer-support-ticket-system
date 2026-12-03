@@ -37,3 +37,4 @@ eval/reports/*.md
 # local tooling
 .claude/worktrees/
 .playwright-mcp/
+eval/reports/*.jsonl
