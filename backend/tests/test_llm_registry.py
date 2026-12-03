@@ -14,6 +14,20 @@ from app.llm.registry import AllProvidersFailedError, LLMClient, _RateLimiter
 from app.llm.roles import LLMRole
 
 
+@pytest.fixture(autouse=True)
+def _no_role_routes(monkeypatch):
+    """These tests exercise the default provider/fallback pair. The real .env
+    may set ROUTE_<ROLE>, which would replace that pair - clear them here.
+    Routes have their own tests in test_decision_classify.py."""
+    from app.llm.registry import settings
+
+    for role in LLMRole:
+        if hasattr(settings, f"route_{role.value}"):
+            monkeypatch.setattr(settings, f"route_{role.value}", "")
+    # Quota cooldowns are process-global; start every test with none.
+    monkeypatch.setattr("app.llm.registry._cooldown_until", {})
+
+
 class Classification(BaseModel):
     intent: str
     confidence: float
@@ -224,3 +238,39 @@ async def test_llm_client_paces_every_attempt(monkeypatch):
         await client.ainvoke("anything")
 
     assert paced == [client._candidates[0]]
+
+
+async def test_quota_error_puts_provider_in_cooldown(monkeypatch):
+    from app.llm import registry
+
+    monkeypatch.setattr(registry, "_cooldown_until", {})
+    monkeypatch.setattr("app.llm.registry.settings.llm_provider", "gemini")
+    monkeypatch.setattr("app.llm.registry.settings.llm_fallback_provider", "groq")
+    calls = []
+
+    def fake_build(provider, model):
+        calls.append(provider)
+        chat = AsyncMock()
+        if provider == "gemini":
+            chat.ainvoke.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED quota")
+        else:
+            from langchain_core.messages import AIMessage
+
+            chat.ainvoke.return_value = AIMessage(content="ok")
+        return chat
+
+    with patch("app.llm.registry._build_model", side_effect=fake_build):
+        first = await LLMClient(LLMRole.classify).ainvoke("hi")
+        second = await LLMClient(LLMRole.classify).ainvoke("hi")
+
+    assert first.provider == second.provider == "groq"
+    # gemini was tried once, then skipped while cooling down
+    assert calls == ["gemini", "groq", "groq"]
+
+
+def test_all_candidates_cooling_down_are_still_tried(monkeypatch):
+    from app.llm import registry
+
+    far = 10**12
+    monkeypatch.setattr(registry, "_cooldown_until", {("a", "x"): far, ("b", "y"): far})
+    assert registry._usable_candidates([("a", "x"), ("b", "y")]) == [("a", "x"), ("b", "y")]

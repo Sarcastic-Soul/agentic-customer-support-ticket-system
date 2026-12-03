@@ -35,10 +35,13 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # llm
-    llm_provider: str = "stub"  # gemini | groq | stub
+    llm_provider: str = "stub"  # tokenrouter | gemini | groq | stub
     llm_fallback_provider: str = "groq"
+    judge_provider: str = "groq"  # provider for the eval judge only
     gemini_api_key: str = ""
     groq_api_key: str = ""
+    tokenrouter_api_key: str = ""
+    tokenrouter_base_url: str = "https://api.tokenrouter.com/v1"
 
     model_classify: str = "gemini-3.5-flash-lite"
     model_reason: str = "gemini-3.5-flash-lite"
@@ -47,6 +50,23 @@ class Settings(BaseSettings):
     fallback_model_classify: str = "openai/gpt-oss-20b"
     fallback_model_reason: str = "openai/gpt-oss-120b"
     judge_model: str = "openai/gpt-oss-120b"
+    # Optional per-role routes: an ordered, comma-separated list of
+    # provider:model tried in turn, e.g. "gemini:gemini-3.5-flash-lite,
+    # tokenrouter:deepseek/...". Empty = the llm_provider/llm_fallback_provider
+    # pair with the model_* / fallback_model_* ids above. Lets a slow model
+    # serve only the roles where its quality matters.
+    route_classify: str = ""
+    route_reason: str = ""
+    route_specialist: str = ""
+    route_verify: str = ""
+    route_summarize: str = ""
+    route_judge: str = ""  # eval judge; empty = judge_provider:judge_model
+    # Intent classification engine: "llm" (classify prompt) or "decision"
+    # (Gemini Decisions API - calibrated probabilities, no generated text;
+    # falls back to the llm path on any error).
+    classify_engine: str = "llm"
+    decision_model: str = "gemini-decision-1"
+    decision_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
 
     llm_timeout_seconds: int = 30
     llm_max_retries: int = 3
@@ -86,7 +106,6 @@ class Settings(BaseSettings):
     max_ai_turns: int = 4
     max_tool_calls: int = 5
     auto_refund_ceiling: float = 1000.00
-    auto_cancel_max_age_hours: int = 24
     investigation_wait_hours: int = 24  # after a "delivered" scan
     investigation_stuck_days: int = 3  # past the promised date, still not delivered
     max_clarifications: int = 2  # clarifying questions in a row before a handoff
@@ -107,17 +126,10 @@ class Settings(BaseSettings):
     smtp_port: int = 587
     support_email: str = ""
     support_email_app_password: str = ""
-    email_poll_seconds: int = 45
 
     # voice
     voice_enabled: bool = False
-    stt_primary: str = "nvidia/parakeet-tdt-0.6b-v3"
-    stt_fallback: str = "distil-large-v3"
     stt_api_fallback: str = "whisper-large-v3"
-    tts_voice: str = "en_US-amy-medium"
-
-    # demo
-    demo_mode: str = "live"  # live | replay
 
     # eval ablations (Stage 11) - None in production; the eval harness sets
     # this per run to knock out one piece of the pipeline at a time.

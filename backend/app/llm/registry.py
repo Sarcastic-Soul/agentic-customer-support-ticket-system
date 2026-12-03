@@ -20,6 +20,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.tools import BaseTool
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_groq import ChatGroq
+from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
 from app.config import settings
@@ -36,6 +37,7 @@ logger = get_logger(__name__)
 _RPM_LIMITS: dict[tuple[str, str], int] = {
     ("gemini", "gemini-3.8-flash"): 5,
     ("gemini", "gemini-3.5-flash-lite"): 15,
+    ("gemini", "gemini-3.1-flash-lite"): 15,
     ("groq", "openai/gpt-oss-120b"): 30,
     ("groq", "openai/gpt-oss-20b"): 30,
 }
@@ -87,12 +89,32 @@ class _RateLimiter:
 
 _rate_limiter = _RateLimiter()
 
+# (provider, model) -> monotonic time until which it is skipped after a
+# quota/rate-limit error. Without this, once a free tier's daily quota is
+# gone every later call still tries that provider first and eats a 429 before
+# falling back. Process-local on purpose: one api and one worker process.
+QUOTA_COOLDOWN_SECONDS = 60.0
+_cooldown_until: dict[tuple[str, str], float] = {}
+
+
+def _in_cooldown(provider: str, model: str) -> bool:
+    return _cooldown_until.get((provider, model), 0.0) > time.monotonic()
+
+
+def _usable_candidates(candidates: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Skips candidates cooling down after a quota error. If all of them are
+    cooling down, tries them all anyway: a possible 429 beats a certain
+    failure."""
+    usable = [c for c in candidates if not _in_cooldown(*c)]
+    return usable or candidates
+
 # (setting for primary model, setting for fallback model) per role. verify
 # shares classify's tier/fallback, summarize shares reason's.
 _ROLE_MODELS: dict[LLMRole, tuple[str, str]] = {
     LLMRole.classify: (settings.model_classify, settings.fallback_model_classify),
     LLMRole.verify: (settings.model_verify, settings.fallback_model_classify),
     LLMRole.reason: (settings.model_reason, settings.fallback_model_reason),
+    LLMRole.specialist: (settings.model_reason, settings.fallback_model_reason),
     LLMRole.summarize: (settings.model_summarize, settings.fallback_model_reason),
     LLMRole.judge: (settings.judge_model, settings.judge_model),
 }
@@ -147,15 +169,33 @@ class AllProvidersFailedError(RuntimeError):
 
 
 def _build_model(provider: str, model: str) -> BaseChatModel:
+    # max_retries=0 on every SDK: the loop in LLMClient.ainvoke owns retries
+    # and fallback. SDK defaults (Gemini 6, Groq 2) retried 429s inside our
+    # own retries with their own backoff, so one exhausted quota stalled a
+    # step for minutes instead of falling straight through to the next
+    # provider. Found when every free tier ran out during parallel evals.
     if provider == "gemini":
         return ChatGoogleGenerativeAI(
             model=model,
             google_api_key=settings.gemini_api_key,
             timeout=settings.llm_timeout_seconds,
+            max_retries=0,
         )
     if provider == "groq":
         return ChatGroq(
-            model=model, api_key=settings.groq_api_key, timeout=settings.llm_timeout_seconds
+            model=model,
+            api_key=settings.groq_api_key,
+            timeout=settings.llm_timeout_seconds,
+            max_retries=0,
+        )
+    if provider == "tokenrouter":
+        # OpenAI-compatible endpoint.
+        return ChatOpenAI(
+            model=model,
+            api_key=settings.tokenrouter_api_key,
+            base_url=settings.tokenrouter_base_url,
+            timeout=settings.llm_timeout_seconds,
+            max_retries=0,
         )
     if provider == "stub":
         return StubChatModel()
@@ -220,6 +260,27 @@ def _usage(message: AIMessage) -> tuple[int, int]:
     return usage.get("input_tokens", 0) or 0, usage.get("output_tokens", 0) or 0
 
 
+def parse_route(route: str) -> list[tuple[str, str]]:
+    """"gemini:gemini-3.5-flash-lite, tokenrouter:deepseek/x" ->
+    [("gemini", "gemini-3.5-flash-lite"), ("tokenrouter", "deepseek/x")].
+    Split on the first ':' only - model ids contain '/' but not ':'.
+    """
+    candidates = []
+    for part in route.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        provider, sep, model = part.partition(":")
+        if not sep or not provider.strip() or not model.strip():
+            raise ValueError(f"bad LLM route entry {part!r}, expected provider:model")
+        candidates.append((provider.strip(), model.strip()))
+    return candidates
+
+
+def _role_route(role: LLMRole) -> str:
+    return getattr(settings, f"route_{role.value}", "") or ""
+
+
 class LLMClient:
     """Bound to one role. Call .ainvoke() for plain text, or
     .ainvoke(structured=Schema) for a validated Pydantic instance.
@@ -230,6 +291,8 @@ class LLMClient:
         primary_model, fallback_model = _ROLE_MODELS[role]
         if settings.llm_provider == "stub":
             self._candidates: list[tuple[str, str]] = [("stub", "stub")]
+        elif role == LLMRole.judge and settings.route_judge:
+            self._candidates = parse_route(settings.route_judge)
         elif role == LLMRole.judge:
             # judge_model is deliberately a different provider from the
             # system under test, not the same
@@ -237,7 +300,9 @@ class LLMClient:
             # llm_provider first would just be a guaranteed-wrong-model
             # attempt burning a retry (and quota) before falling back here
             # anyway.
-            self._candidates = [(settings.llm_fallback_provider, primary_model)]
+            self._candidates = [(settings.judge_provider, primary_model)]
+        elif route := _role_route(role):
+            self._candidates = parse_route(route)
         else:
             self._candidates = [
                 (settings.llm_provider, primary_model),
@@ -254,7 +319,7 @@ class LLMClient:
         errors: list[Exception] = []
         attempts = 0
 
-        for provider, model in self._candidates:
+        for provider, model in _usable_candidates(self._candidates):
             key = None
             if cache_active(provider):
                 key = cache_key(provider, model, prompt, structured=structured, tools=tools)
@@ -335,6 +400,9 @@ class LLMClient:
                         # live-testing against a real exhausted free tier
                         # - the naive retry
                         # loop took 235s for one reply before this fix.
+                        _cooldown_until[(provider, model)] = (
+                            time.monotonic() + QUOTA_COOLDOWN_SECONDS
+                        )
                         break
                     if attempt + 1 < settings.llm_max_retries:
                         await asyncio.sleep(min(2**attempt + random.random(), 10))
