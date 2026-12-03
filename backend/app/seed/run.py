@@ -22,11 +22,20 @@ from app.models import (
     KBDocument,
     Order,
     OrderItem,
+    PaymentMethod,
+    ProductVariant,
     Refund,
     Shipment,
     Transaction,
 )
-from app.seed.data import KB_DOCUMENTS, build_customers, build_orders, build_transactions
+from app.seed.data import (
+    KB_DOCUMENTS,
+    build_customers,
+    build_orders,
+    build_payment_methods,
+    build_transactions,
+    build_variants,
+)
 
 configure_logging()
 logger = get_logger(__name__)
@@ -54,7 +63,8 @@ TRUNCATE_TABLES = [
     "tool_calls", "agent_steps", "agent_runs",
     "escalations", "ticket_events", "tickets",
     "messages", "raw_events", "conversations",
-    "refunds", "transactions", "order_items", "shipments", "orders",
+    "refunds", "transactions", "order_item_changes", "order_items", "shipments", "orders",
+    "payment_methods", "product_variants",
     "customer_identities", "customers",
     "kb_chunks", "kb_documents",
     "human_agents",
@@ -99,6 +109,10 @@ async def seed() -> None:
             customer = Customer(
                 full_name=sc.full_name, email=sc.email, phone=sc.phone,
                 tier=sc.tier, verified=sc.verified,
+                default_address={
+                    "line1": "123 MG Road", "line2": "", "city": "Bengaluru", "state": "KA",
+                    "postal_code": "560001", "country": "IN",
+                },
             )
             session.add(customer)
             customer_rows[sc.key] = customer
@@ -119,6 +133,16 @@ async def seed() -> None:
                     CustomerIdentity(customer_id=customer.id, channel="web", external_id=sc.email)
                 )
 
+        for variant in build_variants():
+            session.add(ProductVariant(**variant))
+        for pm in build_payment_methods():
+            session.add(
+                PaymentMethod(
+                    customer_id=customer_rows[pm.customer_key].id, ref=pm.ref, kind=pm.kind,
+                    label=pm.label, balance=pm.balance,
+                )
+            )
+
         seed_orders = build_orders()
         order_rows: dict[str, Order] = {}
         for so in seed_orders:
@@ -133,8 +157,10 @@ async def seed() -> None:
                 delivered_at=so.delivered_at,
                 cancellable_until=so.cancellable_until,
                 return_window_ends=so.return_window_ends,
+                modifiable_until=so.modifiable_until,
+                items_modified_at=so.items_modified_at,
                 shipping_address={
-                    "line1": "123 MG Road", "city": "Bengaluru",
+                    "line1": "123 MG Road", "line2": "", "city": "Bengaluru", "state": "KA",
                     "postal_code": "560001", "country": "IN",
                 },
             )
@@ -169,7 +195,7 @@ async def seed() -> None:
                 order_id=order.id if order else None,
                 customer_id=customer.id,
                 type=st.type, method=st.method, amount=st.amount,
-                status=st.status, failure_code=st.failure_code,
+                status=st.status, failure_code=st.failure_code, gateway_ref=st.gateway_ref,
                 created_at=st.created_at, settled_at=st.settled_at,
             )
             session.add(txn)

@@ -43,6 +43,11 @@ TOOL_LABELS: dict[str, str] = {
     "explain_payment_failure": "Looking up your payment",
     "request_refund": "Checking your refund",
     "generate_invoice": "Getting your invoice",
+    "get_change_options": "Checking what can be changed on your order",
+    "modify_order_items": "Updating the items on your order",
+    "exchange_order_items": "Setting up your exchange",
+    "change_order_address": "Updating your delivery address",
+    "change_default_address": "Updating the address on your account",
 }
 DEFAULT_TOOL_LABEL = "Looking into it"
 

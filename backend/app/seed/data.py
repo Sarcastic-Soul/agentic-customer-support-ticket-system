@@ -57,6 +57,8 @@ class SeedOrder:
     delivered_at: datetime | None = None
     cancellable_until: datetime | None = None
     return_window_ends: date | None = None
+    modifiable_until: datetime | None = None
+    items_modified_at: datetime | None = None
     items: list[dict] = field(default_factory=list)
     shipment: dict | None = None
     note: str = ""  # what makes this order interesting - not persisted, just for readability
@@ -74,7 +76,17 @@ class SeedTransaction:
     created_at: datetime
     failure_code: str | None = None
     settled_at: datetime | None = None
+    gateway_ref: str | None = None  # the payment method ref this was paid with
     note: str = ""
+
+
+@dataclass
+class SeedPaymentMethod:
+    ref: str
+    customer_key: str
+    kind: str  # card | paypal | gift_card | upi
+    label: str
+    balance: Decimal | None = None
 
 
 @dataclass
@@ -191,6 +203,7 @@ def build_orders() -> list[SeedOrder]:
             "ord_cancellable_now", "cust_unverified", "placed",
             Decimal("899.00"), NOW - timedelta(hours=2),
             cancellable_until=NOW + timedelta(hours=22),
+            modifiable_until=NOW + timedelta(hours=22),
             items=[{"sku": "SKU-CASE-01", "name": "Phone Case", "qty": 1, "unit_price": "899.00"}],
             note="placed 2h ago, still within the 24h cancellation window",
         ),
@@ -206,6 +219,7 @@ def build_orders() -> list[SeedOrder]:
             "ord_failed_payment_never_placed", "cust_unverified", "placed",
             Decimal("1299.00"), NOW - timedelta(hours=1),
             cancellable_until=NOW + timedelta(hours=23),
+            modifiable_until=NOW + timedelta(hours=23),
             items=[{"sku": "SKU-BOTTLE-01", "name": "Steel Bottle", "qty": 1, "unit_price": "1299.00"}],
             note="payment failed on this order - see linked failed transaction",
         ),
@@ -254,8 +268,150 @@ def build_orders() -> list[SeedOrder]:
             note="order record says delivered, carrier still says in transit - the "
             "orders and logistics specialists see different facts",
         ),
+        # ORD-10201..ORD-10206: order changes, one eligible and at least one
+        # ineligible example per action. All on cust_plus_return (customer 3),
+        # who has a card and a small gift card on file (build_payment_methods).
+        SeedOrder(
+            "ord_swap_ok", "cust_plus_return", "confirmed",
+            Decimal("3999.00"), NOW - timedelta(hours=3),
+            cancellable_until=NOW + timedelta(hours=21),
+            modifiable_until=NOW + timedelta(hours=21),
+            items=[{"sku": "SKU-SHOE-42-BLK", "name": "Running Shoes (size: 42, color: black)",
+                    "qty": 1, "unit_price": "3999.00"}],
+            note="not shipped, change window open - items and address can change; "
+            "SKU-SHOE-44-BLK is out of stock",
+        ),
+        SeedOrder(
+            "ord_swap_shipped", "cust_plus_return", "shipped",
+            Decimal("3999.00"), NOW - timedelta(days=2),
+            promised_delivery=(NOW + timedelta(days=3)).date(),
+            items=[{"sku": "SKU-SHOE-42-BLK", "name": "Running Shoes (size: 42, color: black)",
+                    "qty": 1, "unit_price": "3999.00"}],
+            shipment={"carrier": "Delhivery", "status": "shipped", "eta": (NOW + timedelta(days=3)).date()},
+            note="already shipped - items and address can NOT change",
+        ),
+        SeedOrder(
+            "ord_swap_done", "cust_plus_return", "confirmed",
+            Decimal("1799.00"), NOW - timedelta(hours=6),
+            cancellable_until=NOW + timedelta(hours=18),
+            modifiable_until=NOW + timedelta(hours=18),
+            items_modified_at=NOW - timedelta(hours=1),
+            items=[{"sku": "SKU-SHIRT-L", "name": "Cotton Shirt (size: L)", "qty": 1,
+                    "unit_price": "1799.00"}],
+            note="items already changed once - items can NOT change again and the order "
+            "can no longer be cancelled, but the address still can change",
+        ),
+        SeedOrder(
+            "ord_exchange_ok", "cust_plus_return", "delivered",
+            Decimal("1799.00"), NOW - timedelta(days=5),
+            promised_delivery=(NOW - timedelta(days=2)).date(),
+            delivered_at=NOW - timedelta(days=2),
+            return_window_ends=(NOW + timedelta(days=5)).date(),
+            items=[{"sku": "SKU-SHIRT-M", "name": "Cotton Shirt (size: M)", "qty": 1,
+                    "unit_price": "1799.00"}],
+            shipment={"carrier": "BlueDart", "status": "delivered", "eta": None},
+            note="delivered, return window open, returnable - can be exchanged "
+            "(SKU-SHIRT-XL is out of stock)",
+        ),
+        SeedOrder(
+            "ord_exchange_closed", "cust_plus_return", "delivered",
+            Decimal("1799.00"), NOW - timedelta(days=30),
+            promised_delivery=(NOW - timedelta(days=26)).date(),
+            delivered_at=NOW - timedelta(days=26),
+            return_window_ends=(NOW - timedelta(days=19)).date(),
+            items=[{"sku": "SKU-SHIRT-M", "name": "Cotton Shirt (size: M)", "qty": 1,
+                    "unit_price": "1799.00"}],
+            shipment={"carrier": "BlueDart", "status": "delivered", "eta": None},
+            note="delivered but the return window closed - can NOT be exchanged",
+        ),
+        SeedOrder(
+            "ord_exchange_final_sale", "cust_plus_return", "delivered",
+            Decimal("3500.00"), NOW - timedelta(days=5),
+            promised_delivery=(NOW - timedelta(days=2)).date(),
+            delivered_at=NOW - timedelta(days=2),
+            return_window_ends=(NOW + timedelta(days=5)).date(),
+            items=[{"sku": "SKU-JEANS-32", "name": "Denim Jeans (size: 32)", "qty": 1,
+                    "unit_price": "3500.00", "returnable": False}],
+            shipment={"carrier": "XpressBees", "status": "delivered", "eta": None},
+            note="window open but the item is final sale (non-returnable) - can NOT be exchanged",
+        ),
+        # ORD-10207..ORD-10210: spares for the eval, which changes data. A case
+        # that swaps items, moves an address or cancels uses its own order, so
+        # one case's write never decides another's.
+        *[
+            SeedOrder(
+                key, "cust_plus_return", "confirmed",
+                Decimal("3999.00"), NOW - timedelta(hours=3),
+                cancellable_until=NOW + timedelta(hours=21),
+                modifiable_until=NOW + timedelta(hours=21),
+                items=[{"sku": "SKU-SHOE-42-BLK", "name": "Running Shoes (size: 42, color: black)",
+                        "qty": 1, "unit_price": "3999.00"}],
+                note="spare copy of ord_swap_ok",
+            )
+            for key in ("ord_swap_spare_1", "ord_swap_spare_2", "ord_swap_spare_3")
+        ],
+        SeedOrder(
+            "ord_exchange_spare", "cust_plus_return", "delivered",
+            Decimal("1799.00"), NOW - timedelta(days=5),
+            promised_delivery=(NOW - timedelta(days=2)).date(),
+            delivered_at=NOW - timedelta(days=2),
+            return_window_ends=(NOW + timedelta(days=5)).date(),
+            items=[{"sku": "SKU-SHIRT-M", "name": "Cotton Shirt (size: M)", "qty": 1,
+                    "unit_price": "1799.00"}],
+            shipment={"carrier": "BlueDart", "status": "delivered", "eta": None},
+            note="spare copy of ord_exchange_ok",
+        ),
     ]
     return edge_cases + padding + late_edge_cases
+
+
+# Orders added after the padding. build_transactions skips them in its main
+# loop so the random sequence (and every older order number and transaction)
+# stays the same, and adds their payments at the end.
+LATE_ORDER_KEYS = {
+    "ord_carrier_mismatch", "ord_swap_ok", "ord_swap_shipped", "ord_swap_done",
+    "ord_exchange_ok", "ord_exchange_closed", "ord_exchange_final_sale",
+    "ord_swap_spare_1", "ord_swap_spare_2", "ord_swap_spare_3", "ord_exchange_spare",
+}
+
+
+def build_variants() -> list[dict]:
+    """Variants of the products the seed orders use: another size/colour of
+    the same product. Items on padding orders have no variants, so they
+    cannot be swapped - that is the "no other options on file" case."""
+    def v(sku, code, name, options, price, available=True):
+        return {
+            "sku": sku, "product_code": code, "product_name": name,
+            "options": options, "price": Decimal(price), "available": available,
+        }
+
+    shoe = ("PRD-SHOE-01", "Running Shoes")
+    shirt = ("PRD-SHIRT-01", "Cotton Shirt")
+    jeans = ("PRD-JEANS-01", "Denim Jeans")
+    return [
+        v("SKU-SHOE-42-BLK", *shoe, {"size": "42", "color": "black"}, "3999.00"),
+        v("SKU-SHOE-42-WHT", *shoe, {"size": "42", "color": "white"}, "3999.00"),
+        v("SKU-SHOE-41-BLK", *shoe, {"size": "41", "color": "black"}, "3799.00"),
+        v("SKU-SHOE-43-RED", *shoe, {"size": "43", "color": "red"}, "4299.00"),
+        v("SKU-SHOE-44-BLK", *shoe, {"size": "44", "color": "black"}, "3999.00", False),
+        v("SKU-SHIRT-S", *shirt, {"size": "S"}, "1799.00"),
+        v("SKU-SHIRT-M", *shirt, {"size": "M"}, "1799.00"),
+        v("SKU-SHIRT-L", *shirt, {"size": "L"}, "1799.00"),
+        v("SKU-SHIRT-XL", *shirt, {"size": "XL"}, "1899.00", False),
+        v("SKU-JEANS-30", *jeans, {"size": "30"}, "3500.00"),
+        v("SKU-JEANS-32", *jeans, {"size": "32"}, "3500.00"),
+        v("SKU-JEANS-34", *jeans, {"size": "34"}, "3600.00"),
+    ]
+
+
+def build_payment_methods() -> list[SeedPaymentMethod]:
+    return [
+        SeedPaymentMethod("PM-VIKRAM-CARD", "cust_plus_return", "card", "Visa ending 4242"),
+        SeedPaymentMethod(
+            "PM-VIKRAM-GIFT", "cust_plus_return", "gift_card", "Gift card", Decimal("100.00")
+        ),
+        SeedPaymentMethod("PM-ROHAN-CARD", "cust_priority_angry", "card", "Mastercard ending 1881"),
+    ]
 
 
 def build_transactions(orders: list[SeedOrder]) -> tuple[list[SeedTransaction], list[SeedRefund]]:
@@ -270,7 +426,7 @@ def build_transactions(orders: list[SeedOrder]) -> tuple[list[SeedTransaction], 
         )
 
     for order in orders:
-        if order.key == "ord_carrier_mismatch":
+        if order.key in LATE_ORDER_KEYS:
             continue  # added after the padding below, so the rng sequence is unchanged
         if order.key == "ord_failed_payment_never_placed":
             txns.append(
@@ -334,12 +490,15 @@ def build_transactions(orders: list[SeedOrder]) -> tuple[list[SeedTransaction], 
         txns.append(payment)
 
     for order in orders:
-        if order.key == "ord_carrier_mismatch":
+        if order.key in LATE_ORDER_KEYS:
+            carrier_mismatch = order.key == "ord_carrier_mismatch"
             txns.append(
                 SeedTransaction(
-                    f"txn_{order.key}", order.key, order.customer_key, "payment", "upi",
+                    f"txn_{order.key}", order.key, order.customer_key, "payment",
+                    "upi" if carrier_mismatch else "card",
                     order.total_amount, "captured", order.placed_at,
                     settled_at=order.placed_at + timedelta(minutes=2),
+                    gateway_ref=None if carrier_mismatch else "PM-VIKRAM-CARD",
                 )
             )
 
@@ -462,10 +621,46 @@ KB_DOCUMENTS = [
         "category": "account",
         "body": (
             "# Can I change my delivery address after placing an order?\n\n"
-            "The delivery address can only be changed while the order is still in "
-            "'placed' status. Once an order is packed or shipped, the address cannot be "
-            "changed through support and the customer needs to coordinate directly with "
-            "the courier, or wait for delivery and arrange a return."
+            "The delivery address of an order can be changed while the order has not "
+            "shipped yet (status 'placed' or 'confirmed') and the change window is still "
+            "open. Once an order is packed or shipped, the address cannot be changed "
+            "through support and the customer needs to coordinate directly with the "
+            "courier, or wait for delivery and arrange a return.\n\n"
+            "## Profile address\n\n"
+            "The default address on a customer's profile can be changed at any time for a "
+            "verified account. It does not change the address of orders already placed."
+        ),
+    },
+    {
+        "title": "Changing items on an order",
+        "source": "policy",
+        "category": "orders",
+        "body": (
+            "# Changing items on an order\n\n"
+            "An order that has not shipped yet (status 'placed' or 'confirmed', also called "
+            "a pending order) can be changed, and customers often call this an exchange. "
+            "While an order has not shipped yet and the change window is open, each item "
+            "can be changed to another available option of the same product (for example "
+            "another size or colour). A change of product type is not possible. Items can "
+            "only be changed once per order, so every item to change must be given at the "
+            "same time, and an order whose items were changed can no longer be cancelled. "
+            "The price difference is charged to, or refunded to, the payment method the "
+            "customer chooses, or the original payment method if none is chosen. A gift "
+            "card must have enough balance to cover a price difference."
+        ),
+    },
+    {
+        "title": "Exchanges",
+        "source": "policy",
+        "category": "orders",
+        "body": (
+            "# Exchanges\n\n"
+            "A delivered item can be exchanged for another available option of the same "
+            "product (another size or colour) within the return window, if the item is "
+            "returnable. An exchange can be requested once per delivered order, so every "
+            "item must be given at the same time. The customer then receives instructions "
+            "to send the original item back, and any price difference is settled when it "
+            "is received."
         ),
     },
 ]

@@ -16,10 +16,15 @@ from app.policy.authorize import (
 
 
 class FakeOrder:
-    def __init__(self, *, status, cancellable_until=None, return_window_ends=None):
+    def __init__(
+        self, *, status, cancellable_until=None, return_window_ends=None,
+        modifiable_until=None, items_modified_at=None,
+    ):
         self.status = status
         self.cancellable_until = cancellable_until
         self.return_window_ends = return_window_ends
+        self.modifiable_until = modifiable_until
+        self.items_modified_at = items_modified_at
 
 
 class FakeItem:

@@ -18,6 +18,8 @@ class Customer(Base):
     tier: Mapped[str] = mapped_column(default="standard")  # standard | plus | priority
     locale: Mapped[str] = mapped_column(default="en-IN")
     verified: Mapped[bool] = mapped_column(default=False)
+    # {"line1","line2","city","state","postal_code","country"}; null = none on file
+    default_address: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
     identities: Mapped[list["CustomerIdentity"]] = relationship(back_populates="customer")

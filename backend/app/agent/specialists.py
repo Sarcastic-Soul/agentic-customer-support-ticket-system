@@ -25,11 +25,17 @@ class Specialist:
 
 ORDERS = Specialist(
     name="orders",
-    intents=frozenset({"order_cancel", "order_modify", "order_return"}),
+    # account_issue is here for one reason: changing the profile address has
+    # no intent of its own, and the classifier files it under account issues.
+    # The prompt tells the specialist to do nothing for the rest (login,
+    # password), which then falls through to the knowledge answer.
+    intents=frozenset({"order_cancel", "order_modify", "order_return", "account_issue"}),
     tools=(
         "list_recent_orders", "get_order",
         "check_cancellation_eligibility", "request_cancellation",
         "check_return_eligibility", "initiate_return",
+        "get_change_options", "modify_order_items", "exchange_order_items",
+        "change_order_address", "change_default_address",
     ),
     prompt="specialist_orders",
 )
@@ -40,6 +46,7 @@ LOGISTICS = Specialist(
     tools=(
         "list_recent_orders", "get_order", "track_shipment",
         "open_carrier_investigation", "check_return_eligibility", "initiate_return",
+        "get_change_options", "exchange_order_items",
     ),
     prompt="specialist_logistics",
 )

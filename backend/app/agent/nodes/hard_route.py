@@ -1,8 +1,9 @@
 from langchain_core.runnables import RunnableConfig
 
+from app.agent.specialists import pick_specialists
 from app.agent.state import AgentState
 from app.config import settings
-from app.policy.triggers import check_hard_triggers
+from app.policy.triggers import check_hard_triggers, mentions_order_number
 
 
 async def hard_route_node(state: AgentState, config: RunnableConfig) -> dict:
@@ -24,6 +25,17 @@ async def hard_route_node(state: AgentState, config: RunnableConfig) -> dict:
         state["intent_confidence"] is not None
         and state["intent_confidence"] < settings.intent_confidence_min
     ):
+        # An order number is named and the customer is known (customer_id is
+        # trusted state): look the order up and answer from the data instead
+        # of asking what they mean. Found live: "why was ORD-10002 cancelled?
+        # put it back" came back order_modify at 0.47 and got a question.
+        # With no specialist for the intent (complaint, unknown), it is
+        # treated as an order question so a specialist does the lookup.
+        past_customer_text = [m["body"] for m in state["history"] if m["role"] == "customer"]
+        if mentions_order_number(state["latest_message"], *past_customer_text):
+            if pick_specialists(state["intent"], state.get("secondary_intent")):
+                return {}
+            return {"intent": "order_status"}
         # Unsure what the customer wants: ask, don't hand off. A human is
         # only pulled in once the customer has stayed unclear through
         # settings.max_clarifications questions in a row.

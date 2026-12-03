@@ -35,6 +35,7 @@ a database or a model.
 
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from itertools import combinations
 
 # Order/shipment statuses that describe where the parcel really is. If
 # either side is in one of these and the two differ, they are telling
@@ -45,6 +46,9 @@ CANCEL = "request_cancellation"
 RETURN = "initiate_return"
 REFUND = "request_refund"
 INVESTIGATE = "open_carrier_investigation"
+MODIFY_ITEMS = "modify_order_items"
+EXCHANGE = "exchange_order_items"
+ADDRESS = "change_order_address"
 
 # (winner, loser) -> (rule name, note for the customer reply about the
 # loser). Checked in this order. The notes restate policy that is in the
@@ -75,6 +79,33 @@ _PAIR_RULES: dict[tuple[str, str], tuple[str, str]] = {
         "No separate refund was needed now: the refund for a returned item is issued "
         "once the item is received back at the warehouse.",
     ),
+    (CANCEL, MODIFY_ITEMS): (
+        "cancel_over_item_change",
+        "The order is being cancelled, so the requested item change was not made.",
+    ),
+    (CANCEL, ADDRESS): (
+        "cancel_over_address_change",
+        "The order is being cancelled, so the requested address change was not made.",
+    ),
+    (CANCEL, EXCHANGE): (
+        "cancel_over_exchange",
+        "The order is being cancelled, so the requested exchange was not made.",
+    ),
+    (INVESTIGATE, EXCHANGE): (
+        "investigation_before_exchange",
+        "No exchange was started: the parcel hasn't been received, so a carrier "
+        "investigation was opened instead.",
+    ),
+}
+
+# Different writes on one order that can both happen: they touch different
+# things (the items, the address, a payment). Any other pair that no rule
+# above covers is still escalated.
+_INDEPENDENT = {
+    frozenset(pair)
+    for pair in (
+        (MODIFY_ITEMS, ADDRESS), (MODIFY_ITEMS, REFUND), (ADDRESS, REFUND),
+    )
 }
 
 _HELD_NOTE = (
@@ -248,7 +279,9 @@ def reconcile(reports: list[dict], *, refund_ceiling: Decimal) -> Resolution:
             })
 
         remaining = {p["tool"] for p in actions if id(p) not in dropped_ids}
-        if len(remaining) > 1:
+        if len(remaining) > 1 and not all(
+            frozenset(pair) in _INDEPENDENT for pair in combinations(sorted(remaining), 2)
+        ):
             # Two different writes on one order that no rule covers - don't
             # guess which one the customer meant.
             res.conflicts.append({

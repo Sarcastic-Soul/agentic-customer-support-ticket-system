@@ -42,6 +42,16 @@ _OTP_RE = re.compile(
 # References the tools need exactly as written - never redact inside these.
 _KEEP_RE = re.compile(r"\b(?:ORD|TXN|T|TKT)-[A-Z0-9-]+\b", re.IGNORECASE)
 
+# spaCy often tags a street name ("Elm" in "123 Elm Street") or a unit word
+# ("Suite" in "Suite 641") as a person. Addresses must reach the address-change
+# tools intact, so a PERSON hit that is part of an address is kept.
+_STREET_SUFFIX_RE = re.compile(
+    r"\s*(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|way|court|ct|"
+    r"circle|place|pl|highway|hwy|terrace|square|nagar|marg)\b",
+    re.IGNORECASE,
+)
+_UNIT_WORDS = {"suite", "apt", "apartment", "unit", "floor", "flat", "block", "building", "bldg"}
+
 CARD_PLACEHOLDER = "[REDACTED_CARD]"
 CODE_PLACEHOLDER = "[REDACTED_CODE]"
 
@@ -81,6 +91,12 @@ def _analyzer():
     return analyzer
 
 
+def _is_address_part(text: str, start: int, end: int) -> bool:
+    if _UNIT_WORDS & set(text[start:end].lower().split()):
+        return True
+    return bool(_STREET_SUFFIX_RE.match(text, end))
+
+
 def _presidio_redact(text: str) -> str:
     global _presidio_failed
     if settings.pii_engine != "presidio" or _presidio_failed:
@@ -106,6 +122,8 @@ def _presidio_redact(text: str) -> str:
             continue
         if text[r.start:r.end] in placeholders or "REDACTED" in text[r.start:r.end]:
             continue  # already redacted by the regex layer
+        if r.entity_type == "PERSON" and _is_address_part(text, r.start, r.end):
+            continue
         if spans and r.start < spans[-1][1]:
             continue  # overlaps a longer span already taken
         spans.append((r.start, r.end, _ENTITY_PLACEHOLDERS[r.entity_type]))

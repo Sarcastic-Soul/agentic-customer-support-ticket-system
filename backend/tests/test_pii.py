@@ -202,3 +202,9 @@ async def test_card_number_never_reaches_a_recorded_prompt(session, monkeypatch)
     ).scalars().all()
     for step in steps:
         assert "4111 1111 1111 1111" not in step.prompt
+
+
+def test_redact_pii_keeps_street_names_and_unit_words_in_addresses():
+    text = "please change it to 123 Elm Street, Suite 641, Austin"
+    out = redact_pii(text)
+    assert "Elm Street" in out and "Suite 641" in out

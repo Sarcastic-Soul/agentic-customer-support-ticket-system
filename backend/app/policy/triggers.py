@@ -37,3 +37,10 @@ def check_hard_triggers(text: str) -> tuple[str, str] | None:
     if HUMAN_REQUEST_RE.search(text):
         return "customer_requested_human", "P3"
     return None
+
+# 'ORD-10002' (our numbers) or '#W1234567' (the tau2 benchmark's)
+ORDER_NUMBER_RE = re.compile(r"\b(?:ORD-\d{3,}|#W\d{6,})", re.IGNORECASE)
+
+
+def mentions_order_number(*texts: str) -> bool:
+    return any(ORDER_NUMBER_RE.search(t or "") for t in texts)

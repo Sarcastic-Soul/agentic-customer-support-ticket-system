@@ -64,7 +64,7 @@ async def specialist_node(state: dict, config: RunnableConfig) -> dict:
     proposals: list[dict] = []
     note: str | None = None
     call_count = 0
-    client = get_llm(LLMRole.reason)
+    client = get_llm(LLMRole.specialist)
 
     while call_count < budget:
         async with lock:

@@ -53,6 +53,18 @@ async def list_recent_orders(ctx: ToolContext, limit: int = 5) -> dict:
         .limit(limit)
     )
     orders = result.scalars().all()
+    # item names too, so "the fleece jacket I ordered" can be matched to an
+    # order in one call instead of opening every order
+    names: dict[int, list[str]] = {o.id: [] for o in orders}
+    rows = (
+        await ctx.session.execute(
+            select(OrderItem.order_id, OrderItem.name)
+            .where(OrderItem.order_id.in_(names))
+            .order_by(OrderItem.id)
+        )
+    ).all()
+    for order_id, name in rows:
+        names[order_id].append(name)
     return {
         "orders": [
             {
@@ -60,6 +72,7 @@ async def list_recent_orders(ctx: ToolContext, limit: int = 5) -> dict:
                 "status": o.status,
                 "total_amount": str(o.total_amount),
                 "placed_at": o.placed_at.isoformat(),
+                "items": names[o.id],
             }
             for o in orders
         ]
@@ -91,8 +104,13 @@ async def get_order(ctx: ToolContext, order_number: str) -> dict:
         ),
         "delivered_at": order.delivered_at.isoformat() if order.delivered_at else None,
         "items": [
-            {"sku": i.sku, "name": i.name, "qty": i.qty, "returnable": i.returnable} for i in items
+            {
+                "sku": i.sku, "name": i.name, "qty": i.qty, "unit_price": str(i.unit_price),
+                "returnable": i.returnable,
+            }
+            for i in items
         ],
+        "shipping_address": order.shipping_address,
     }
 
 

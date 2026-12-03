@@ -1,4 +1,13 @@
-from app.models.commerce import Order, OrderItem, Refund, Shipment, Transaction
+from app.models.commerce import (
+    Order,
+    OrderItem,
+    OrderItemChange,
+    PaymentMethod,
+    ProductVariant,
+    Refund,
+    Shipment,
+    Transaction,
+)
 from app.models.escalation import Escalation, HumanAgent
 from app.models.kb import KBChunk, KBDocument
 from app.models.observability import AgentRun, AgentStep, ToolCall
@@ -22,6 +31,9 @@ __all__ = [
     "TicketEvent",
     "Order",
     "OrderItem",
+    "OrderItemChange",
+    "PaymentMethod",
+    "ProductVariant",
     "Shipment",
     "Transaction",
     "Refund",
