@@ -8,7 +8,7 @@ calibrated probabilities instead of generating text. Three question types:
 
 Request shape (verified against the live API 2026-12-02, not in the
 generate-content docs):
-  POST {base}/decisions?key=...
+  POST {base}/decisions, key in the x-goog-api-key header
   {"model": ..., "input": "...", "questions": {name: {"type": ..., "instructions": ...,
    "criteria": {...}}}}
 Response: {"answers": {name: {"type", "confidence", "choice"|"noul"|"score",
@@ -60,12 +60,15 @@ async def decide(input_text: str, questions: dict[str, dict]) -> DecisionOutcome
     body = {"model": settings.decision_model, "input": input_text, "questions": questions}
     start = time.monotonic()
     last_error = ""
-    async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
+    # In a header, never in the URL: httpx logs every URL it calls, so a key in
+    # the query string ends up in the logs.
+    headers = {"x-goog-api-key": settings.gemini_api_key}
+    async with httpx.AsyncClient(
+        timeout=settings.llm_timeout_seconds, headers=headers
+    ) as client:
         for attempt in range(settings.llm_max_retries):
             try:
-                resp = await client.post(
-                    url, params={"key": settings.gemini_api_key}, json=body
-                )
+                resp = await client.post(url, json=body)
             except httpx.HTTPError as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
             else:
@@ -81,7 +84,6 @@ async def decide(input_text: str, questions: dict[str, dict]) -> DecisionOutcome
                         tokens_in=int(usage.get("total_input_tokens") or 0),
                         latency_ms=int((time.monotonic() - start) * 1000),
                     )
-                # The key is in the query string - log status and body only.
                 last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
                 if resp.status_code not in _RETRYABLE:
                     break

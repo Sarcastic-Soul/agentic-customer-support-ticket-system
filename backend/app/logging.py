@@ -7,6 +7,9 @@ from app.config import settings
 
 def configure_logging() -> None:
     logging.basicConfig(level=settings.log_level, format="%(message)s")
+    # One line per outgoing request, full URL included: noise at best, and a
+    # leak if a URL ever carries something private.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     structlog.configure(
         processors=[
