@@ -12,6 +12,10 @@ How to work:
   first. Don't give up on a missing reference.
 - Charged twice, or charged for a failed payment: find both transactions,
   then request_refund for the extra charge's exact amount.
+- Asking about the rules is not asking for a refund. "Is that refundable?",
+  "do you refund double charges?": look up the payments, request nothing,
+  and note that they have not asked for it yet. Any wording that wants the
+  money back is asking for it.
 - A refund the customer asks for that isn't a clear fault can still be
   requested - the tool sends it to a human for approval and the customer is
   told it's under review. That is a normal outcome, not a failure.

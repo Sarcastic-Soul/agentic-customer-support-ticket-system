@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.models import Order, OrderItem, Shipment
 from app.policy.authorize import Decision, authorize_cancel_order, authorize_return_item
@@ -21,7 +21,7 @@ async def get_order_scoped(ctx: ToolContext, order_number: str) -> Order | None:
 
 
 class ListRecentOrdersArgs(BaseModel):
-    limit: int = Field(default=5, description="Max number of orders to return")
+    limit: int = Field(default=20, ge=1, le=50, description="Max number of orders to return")
 
 
 class OrderNumberArgs(BaseModel):
@@ -45,7 +45,7 @@ class InitiateReturnArgs(ReturnItemArgs):
 @register_tool(
     "list_recent_orders", "List the customer's most recent orders.", ListRecentOrdersArgs
 )
-async def list_recent_orders(ctx: ToolContext, limit: int = 5) -> dict:
+async def list_recent_orders(ctx: ToolContext, limit: int = 20) -> dict:
     result = await ctx.session.execute(
         select(Order)
         .where(Order.customer_id == ctx.customer_id)
@@ -65,7 +65,13 @@ async def list_recent_orders(ctx: ToolContext, limit: int = 5) -> dict:
     ).all()
     for order_id, name in rows:
         names[order_id].append(name)
+    total = await ctx.session.scalar(
+        select(func.count()).select_from(Order).where(Order.customer_id == ctx.customer_id)
+    )
+    # say when some are left out, or the model takes this for the full list
+    # and tells the customer an older order does not exist
     return {
+        "older_orders_not_shown": total - len(orders),
         "orders": [
             {
                 "order_number": o.order_number,
@@ -236,8 +242,8 @@ async def initiate_return(ctx: ToolContext, order_number: str, sku: str, reason:
             "would": f"start a return for {sku}",
         }
 
-    # Whole-order status, not per-item - a real system would track return
-    # state per line item. Fine for a prototype.
+    # Known limit: the status is for the whole order, not per item, so
+    # returning one of three items marks the order as returned.
     order.status = "returned"
     await ctx.session.flush()
     return {"initiated": True, "order_number": order.order_number, "sku": sku}

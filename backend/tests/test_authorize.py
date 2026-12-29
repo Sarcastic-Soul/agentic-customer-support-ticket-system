@@ -52,6 +52,14 @@ def test_cancel_denied_once_shipped():
     assert "shipped" in result.reason
 
 
+def test_cancelling_twice_says_it_is_already_cancelled():
+    order = FakeOrder(status="cancelled", cancellable_until=datetime.now(UTC) + timedelta(hours=1))
+    result = authorize_cancel_order(order)
+    assert result.decision == Decision.DENY
+    assert "already cancelled" in result.reason
+    assert "shipped" not in result.reason
+
+
 def test_return_denied_for_non_returnable_item():
     tomorrow = datetime.now(UTC).date() + timedelta(days=1)
     order = FakeOrder(status="delivered", return_window_ends=tomorrow)

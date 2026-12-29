@@ -8,6 +8,7 @@ from app.tools.orders import (
     check_cancellation_eligibility,
     get_order,
     initiate_return,
+    list_recent_orders,
     request_cancellation,
 )
 from app.tools.registry import execute_tool, get_tool_spec
@@ -71,6 +72,26 @@ async def test_get_order_scoped_to_customer_returns_nothing_for_others_order(ses
         "error": "order_not_found",
         "hint": "ask the customer to confirm the order number",
     }
+
+
+async def test_list_recent_orders_says_when_older_ones_are_left_out(session):
+    customer = await _make_customer(session, "regular")
+    other = await _make_customer(session, "someone-else")
+    await _make_order(session, other)
+    now = datetime.now(UTC)
+    for n in range(7):
+        await _make_order(
+            session, customer, order_number=f"ORD-REG-{n}", placed_at=now - timedelta(days=n)
+        )
+
+    ctx = ToolContext(session=session, customer_id=customer.id, ticket_id=0, run_id=0)
+    everything = await list_recent_orders(ctx)
+    assert len(everything["orders"]) == 7
+    assert everything["older_orders_not_shown"] == 0
+
+    some = await list_recent_orders(ctx, limit=5)
+    assert [o["order_number"] for o in some["orders"]] == [f"ORD-REG-{n}" for n in range(5)]
+    assert some["older_orders_not_shown"] == 2
 
 
 async def test_request_cancellation_succeeds_within_window(session):

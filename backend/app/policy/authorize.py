@@ -32,6 +32,8 @@ class AuthResult:
 
 
 def authorize_cancel_order(order: "Order") -> AuthResult:
+    if order.status == "cancelled":
+        return AuthResult(Decision.DENY, "this order is already cancelled")
     if order.status not in ("placed", "confirmed"):
         return AuthResult(
             Decision.DENY,
