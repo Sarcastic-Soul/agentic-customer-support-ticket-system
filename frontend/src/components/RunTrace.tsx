@@ -93,9 +93,16 @@ export function RunTrace({ run, defaultOpen }: { run: AgentRunOut; defaultOpen: 
                 {run.confidence != null ? ` ${Math.round(run.confidence * 100)}%` : ""}
               </span>
             )}
-            <span>{tokens.toLocaleString()} tok</span>
-            <span>{usd(run.est_cost_usd)}</span>
-            <span>{ms(run.latency_ms)}</span>
+            {/* A run that crashed never got as far as saving its totals */}
+            {run.finished_at ? (
+              <>
+                <span>{tokens.toLocaleString()} tok</span>
+                <span>{usd(run.est_cost_usd)}</span>
+                <span>{ms(run.latency_ms)}</span>
+              </>
+            ) : (
+              <span>No totals saved</span>
+            )}
           </span>
         </span>
       </button>

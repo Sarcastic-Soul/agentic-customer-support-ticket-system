@@ -122,6 +122,123 @@ export const APPROVALS = [
   },
 ];
 
+/** /demo: two sample customers, and one run with a bit of everything - two
+ * specialists, a blocked action, a disagreement and a refund over the limit. */
+export const DEMO_CUSTOMERS = [
+  {
+    name: "Rohan Sharma",
+    email: "rohan.sharma@example.com",
+    situation: "Paid twice for the same wireless earbuds, ₹4,200 each time.",
+    messages: [
+      {
+        label: "Charged twice",
+        text: "I was charged twice for ORD-10003, please refund the extra charge",
+        shows: "The refund is over the AI's ₹1,000 limit, so a person has to approve it",
+      },
+      {
+        label: "Never arrived",
+        text: "ORD-10000 says delivered but I never got it",
+        shows: "The AI checks the tracking and can ask the carrier to look for the parcel",
+      },
+      {
+        label: "Wants a person",
+        text: "I don't want to talk to a bot, connect me to a real person",
+        shows: "Goes straight to the team, with a summary",
+      },
+    ],
+  },
+  {
+    name: "Meera Iyer",
+    email: "meera.iyer@example.com",
+    situation: "Wants to return a desk lamp, but the return period ended on 3 December.",
+    messages: [
+      {
+        label: "Too late to return",
+        text: "I want to return the desk lamp from ORD-10006, it broke",
+        shows: "The return date is checked in code, so the AI can't be talked into it",
+      },
+    ],
+  },
+];
+
+export const NO_TRACE = { ticket_reference: null, ticket_status: null, handoff: null, refunds: [], runs: [] };
+
+type Call = { result: object; args?: object; denied?: string };
+
+function demoStep(ordinal: number, node: string, latency: number | null, output: object, agent: string | null = null, calls: Record<string, Call> = {}) {
+  return {
+    ...step(ordinal, node, agent),
+    model: latency && node !== "commit" ? "groq:openai/gpt-oss-120b" : null,
+    latency_ms: latency,
+    output,
+    tool_calls: Object.entries(calls).map(([tool_name, c]) => ({
+      tool_name,
+      arguments: { order_number: "ORD-10003", ...c.args },
+      result: c.result,
+      authorized: !c.denied,
+      deny_reason: c.denied ?? null,
+      latency_ms: 12,
+    })),
+  };
+}
+
+const REFUND = { txn_ref: "TXN-90004", amount: "4200.00", reason: "charged twice" };
+const OVER_LIMIT = "refund amount 4200.00 exceeds the auto-approval ceiling of 1000.0";
+
+export const DEMO_TRACE = {
+  ticket_reference: "T-1014",
+  ticket_status: "ai_working",
+  handoff: null,
+  refunds: [{ amount: "4200.00", order_number: "ORD-10003", status: "requested" }],
+  runs: [
+    {
+      ...RUNS[0],
+      id: 41,
+      intent: "refund_request",
+      confidence: 0.94,
+      total_tokens_in: 6120,
+      total_tokens_out: 540,
+      est_cost_usd: "0.0013",
+      latency_ms: 6400,
+      specialists: ["payments", "logistics"],
+      conflicts: [
+        {
+          kind: "fact",
+          agents: ["logistics", "payments"],
+          subject: "order ORD-10003",
+          detail: "The order record says 'delivered' but the carrier says 'in_transit'.",
+          resolution: "rule",
+          rule: "carrier_is_truth_for_parcel",
+          kept: "logistics: track_shipment(ORD-10003) = in_transit",
+          dropped: ["payments: get_order(ORD-10003) = delivered"],
+        },
+      ],
+      steps: [
+        demoStep(1, "classify", 420, { intent: "refund_request", confidence: 0.94, secondary_intent: "delivery_issue" }),
+        demoStep(2, "supervisor", null, { specialists: ["payments", "logistics"], tool_group: "specialists" }),
+        demoStep(3, "retrieve", 180, { count: 4, chunk_ids: [3, 4, 7, 9], reranked: true }, "knowledge"),
+        demoStep(4, "specialist", 2300, { tool_calls: 2, text: "Two payments were taken." }, "payments", {
+          list_transactions_for_order: { result: { transactions: [] } },
+          request_refund: { args: REFUND, result: { proposed: true, needs_approval: true, reason: OVER_LIMIT } },
+        }),
+        demoStep(5, "specialist", 1900, { tool_calls: 2, text: "Still on its way." }, "logistics", {
+          track_shipment: { result: { status: "in_transit" } },
+          open_carrier_investigation: {
+            result: { denied: true },
+            denied: "only 2 day(s) past the promised date - delays up to 3 days are normal",
+          },
+        }),
+        demoStep(6, "reconcile", null, { agents: ["payments", "logistics"] }),
+        demoStep(7, "commit", null, {}, "payments", {
+          request_refund: { args: REFUND, result: { pending_approval: true, refund_id: 31, reason: OVER_LIMIT } },
+        }),
+        demoStep(8, "answer", 1500, { draft: "…", citations: [] }),
+        demoStep(9, "verify", 900, { passed: true }),
+      ],
+    },
+  ],
+};
+
 export const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
@@ -154,6 +271,8 @@ export async function mockApi(page: Page, overrides: Overrides = {}) {
         return json(route, RUNS);
       case "/api/console/queue":
         return json(route, []);
+      case "/api/console/corrections":
+        return json(route, []);
       case "/api/console/approvals":
         return json(route, APPROVALS);
       case "/api/admin/metrics/overview":
@@ -181,6 +300,15 @@ export async function mockApi(page: Page, overrides: Overrides = {}) {
           { agent: "orders", runs: 30, tool_calls: 60, denied: 2, conflicts: 3 },
           { agent: "payments", runs: 25, tool_calls: 40, denied: 5, conflicts: 3 },
         ]);
+      case "/api/demo/customers":
+        return json(route, DEMO_CUSTOMERS);
+      case "/api/demo/trace":
+        return json(route, NO_TRACE);
+      case "/api/demo/new-conversation":
+      case "/api/customer/logout":
+        return route.fulfill({ status: 204 });
+      case "/api/customer/login":
+        return json(route, { email: route.request().postDataJSON().email, created: false });
       case "/api/customer/messages":
       case "/api/customer/tickets":
         return json(route, []);

@@ -12,7 +12,7 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { useVoiceRecorder } from "../../hooks/useVoiceRecorder";
-import { type AgentProgress, type ChatMessage, useWebChat } from "../../hooks/useWebChat";
+import { type AgentProgress, type ChatActivity, type ChatMessage, useWebChat } from "../../hooks/useWebChat";
 import { cx } from "../../lib/cx";
 import { fetchCurrentMessages, SignedOutError, type CustomerSession } from "../../lib/customer";
 import { Markdown } from "./Markdown";
@@ -26,6 +26,23 @@ const STATUS_LABEL: Record<string, string> = {
 
 const SPRING = { type: "spring", bounce: 0, duration: 0.3 } as const;
 
+// With no sign of the AI for this long, the message is waiting for a person.
+// Shorter after a refresh: the wait began before the page was opened.
+const NO_ANSWER_MS = 45_000;
+const NO_ANSWER_RESTORED_MS = 20_000;
+
+/** A ready-made message: `label` on the short button, `text` is what is sent. */
+export type Starter = { label: string; text: string; shows: string };
+
+type ChatWindowProps = {
+  customer: CustomerSession;
+  onSignedOut: () => void;
+  /** Fill the parent and leave out the ticket list and account buttons. */
+  embedded?: boolean;
+  starters?: Starter[];
+  onActivity?: (activity: ChatActivity) => void;
+};
+
 async function loadHistory(): Promise<ChatMessage[]> {
   const messages = await fetchCurrentMessages();
   return messages.map((m) => ({ id: String(m.id), role: m.role, text: m.text }));
@@ -33,7 +50,8 @@ async function loadHistory(): Promise<ChatMessage[]> {
 
 /** Loads the customer's open conversation over REST first, then hands it
  * to the live WebSocket view so a refresh doesn't start a blank chat. */
-export function ChatWindow({ customer, onSignedOut }: { customer: CustomerSession; onSignedOut: () => void }) {
+export function ChatWindow(props: ChatWindowProps) {
+  const { onSignedOut, embedded } = props;
   const [history, setHistory] = useState<ChatMessage[] | null>(null);
 
   useEffect(() => {
@@ -56,25 +74,32 @@ export function ChatWindow({ customer, onSignedOut }: { customer: CustomerSessio
 
   if (history === null) {
     return (
-      <div className="flex h-dvh items-center justify-center bg-paper text-sm text-ink-3" aria-busy="true">
+      <div
+        className={cx("flex items-center justify-center bg-paper text-sm text-ink-3", embedded ? "h-full" : "h-dvh")}
+        aria-busy="true"
+      >
         Loading your conversation…
       </div>
     );
   }
 
-  return <ConnectedChat customer={customer} onSignedOut={onSignedOut} history={history} />;
+  return <ConnectedChat {...props} history={history} />;
 }
 
 function ConnectedChat({
   customer,
   onSignedOut,
+  embedded = false,
+  starters = [],
+  onActivity,
   history,
-}: {
-  customer: CustomerSession;
-  onSignedOut: () => void;
-  history: ChatMessage[];
-}) {
-  const { messages, status, progress, sendMessage, sendVoiceNote } = useWebChat({ history, loadHistory, onSignedOut });
+}: ChatWindowProps & { history: ChatMessage[] }) {
+  const { messages, status, progress, sendMessage, sendVoiceNote } = useWebChat({
+    history,
+    loadHistory,
+    onSignedOut,
+    onActivity,
+  });
   const [draft, setDraft] = useState("");
   const [showTickets, setShowTickets] = useState(false);
   const recorder = useVoiceRecorder(sendVoiceNote);
@@ -90,6 +115,7 @@ function ConnectedChat({
   const waitingForReply = messages.length > 0 && messages[messages.length - 1].role === "customer";
   const online = status === "open";
   const working = (waitingForReply || progress !== null) && online;
+  const unsent = starters.filter((s) => !messages.some((m) => m.role === "customer" && m.text === s.text));
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -99,8 +125,18 @@ function ConnectedChat({
   }
 
   return (
-    <div className="mx-auto flex h-dvh w-full max-w-6xl min-w-0 bg-paper xl:border-x xl:border-rule">
-      <aside className="hidden w-72 shrink-0 flex-col border-r border-rule bg-surface md:flex lg:w-80">
+    <div
+      className={cx(
+        "flex w-full min-w-0 bg-paper",
+        embedded ? "h-full" : "mx-auto h-dvh max-w-6xl xl:border-x xl:border-rule",
+      )}
+    >
+      <aside
+        className={cx(
+          "hidden w-72 shrink-0 flex-col border-r border-rule bg-surface lg:w-80",
+          !embedded && "md:flex",
+        )}
+      >
         <div className="border-b border-rule px-4 py-4">
           <h2 className="font-display text-base font-semibold">Your tickets</h2>
           <p className="mt-0.5 truncate text-xs text-ink-3">{customer.email}</p>
@@ -118,7 +154,7 @@ function ConnectedChat({
         </button>
       </aside>
 
-      <div className="flex h-dvh min-w-0 flex-1 flex-col">
+      <div className="flex h-full min-w-0 flex-1 flex-col">
         <header className="flex items-center justify-between gap-3 border-b border-rule bg-surface px-4 py-3">
           <div className="min-w-0">
             <h1 className="font-display text-base leading-tight font-semibold">Support</h1>
@@ -130,7 +166,7 @@ function ConnectedChat({
               {STATUS_LABEL[status]}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1 md:hidden">
+          <div className={cx("flex shrink-0 items-center gap-1 md:hidden", embedded && "hidden")}>
             <button
               type="button"
               onClick={() => setShowTickets((v) => !v)}
@@ -171,10 +207,14 @@ function ConnectedChat({
           {messages.length === 0 ? (
             <div className="mx-auto mt-6 max-w-md">
               <p className="font-display text-xl leading-snug font-medium text-ink">What can we help with?</p>
-              <p className="mt-2 text-sm text-ink-3">
-                Ask about an order, a delivery, a return or a refund. Include the order number if you have it, for
-                example ORD-1042. If the assistant can't sort it out, a person from our team takes over.
-              </p>
+              {starters.length > 0 ? (
+                <StarterList starters={starters} disabled={!online} onPick={sendMessage} />
+              ) : (
+                <p className="mt-2 text-sm text-ink-3">
+                  Ask about an order, a delivery, a return or a refund. Include the order number if you have it, for
+                  example ORD-1042. If the assistant can't sort it out, a person from our team takes over.
+                </p>
+              )}
             </div>
           ) : (
             <ol className="mx-auto max-w-2xl space-y-3">
@@ -193,7 +233,14 @@ function ConnectedChat({
                     {m.role === "customer" && <Avatar role={m.role} />}
                   </motion.li>
                 ))}
-                {working && <WorkingIndicator key="typing" progress={progress} />}
+                {working && (
+                  <WorkingIndicator
+                    key="typing"
+                    progress={progress}
+                    count={messages.length}
+                    restored={messages.length === history.length}
+                  />
+                )}
               </AnimatePresence>
             </ol>
           )}
@@ -213,6 +260,23 @@ function ConnectedChat({
           onSubmit={handleSubmit}
           className="border-t border-rule bg-surface px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4"
         >
+          {messages.length > 0 && unsent.length > 0 && (
+            <ul className="mx-auto mb-2.5 flex max-w-2xl flex-wrap gap-2" aria-label="Try another message">
+              {unsent.map((s) => (
+                <li key={s.label}>
+                  <button
+                    type="button"
+                    title={s.text}
+                    disabled={!online || working}
+                    onClick={() => sendMessage(s.text)}
+                    className="min-h-11 rounded-md border border-rule-strong bg-paper px-3 text-[13px] text-ink-2 transition-colors duration-150 hover:border-ink-3 hover:text-ink disabled:opacity-50 sm:min-h-8"
+                  >
+                    {s.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           <div className="mx-auto flex max-w-2xl items-end gap-2">
             <label htmlFor="chat-input" className="sr-only">
               Message
@@ -262,11 +326,89 @@ function ConnectedChat({
   );
 }
 
+/** Ready-made first messages, each with a line on what it leads to. */
+function StarterList({
+  starters,
+  disabled,
+  onPick,
+}: {
+  starters: Starter[];
+  disabled: boolean;
+  onPick: (text: string) => void;
+}) {
+  return (
+    <ul className="mt-4 divide-y divide-rule border-y border-rule" aria-label="Messages to try">
+      {starters.map((s) => (
+        <li key={s.label}>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onPick(s.text)}
+            className="group flex w-full items-center gap-3 py-3 text-left disabled:opacity-60"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block text-[15px] leading-snug text-ink group-enabled:group-hover:underline group-enabled:group-hover:decoration-rule-strong group-enabled:group-hover:underline-offset-4">
+                {/* keep an order number on one line */}
+                {s.text.split(/(ORD-\d+)/).map((part, i) =>
+                  i % 2 ? (
+                    <span key={i} className="whitespace-nowrap">
+                      {part}
+                    </span>
+                  ) : (
+                    part
+                  ),
+                )}
+              </span>
+              <span className="mt-1 block text-[13px] leading-snug text-ink-3">{s.shows}</span>
+            </span>
+            <PaperPlaneRightIcon
+              size={18}
+              aria-hidden
+              className="shrink-0 text-ink-3 transition-colors duration-150 group-hover:text-accent"
+            />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** Typing dots plus what the agent is doing right now ("Checking your
  * order"). Only the customer-safe label is shown, never which specialist is
- * working. The reply itself arrives whole, after the verify check. */
-function WorkingIndicator({ progress }: { progress: AgentProgress | null }) {
+ * working. The reply itself arrives whole, after the verify check. If nothing
+ * comes back for a while (a person has the ticket), the dots give way to a
+ * plain line instead of running forever. */
+function WorkingIndicator({
+  progress,
+  count,
+  restored,
+}: {
+  progress: AgentProgress | null;
+  /** Messages so far: a new one starts the wait again. */
+  count: number;
+  restored: boolean;
+}) {
   const reduce = useReducedMotion();
+  const [quietAt, setQuietAt] = useState<number | null>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => setQuietAt(count), restored ? NO_ANSWER_RESTORED_MS : NO_ANSWER_MS);
+    return () => clearTimeout(timer);
+  }, [progress, count, restored]);
+
+  if (!progress && quietAt === count) {
+    return (
+      <motion.li
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        className="pl-9 text-[13px] text-ink-3"
+        role="status"
+      >
+        Your message is with our team. Their reply will show up here.
+      </motion.li>
+    );
+  }
+
   const label = progress?.label ?? "Looking into it";
   return (
     <motion.li

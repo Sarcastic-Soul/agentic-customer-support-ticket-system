@@ -3,6 +3,9 @@ import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
+// Where the backend runs. Set API_PROXY_TARGET if port 8000 is taken.
+const API = process.env.API_PROXY_TARGET ?? "http://localhost:8000";
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [tanstackRouter({ target: "react", autoCodeSplitting: true }), react(), tailwindcss()],
@@ -11,10 +14,10 @@ export default defineConfig({
     // them makes Vite reload every open page mid-test.
     watch: { ignored: ["**/playwright-report/**", "**/test-results/**"] },
     proxy: {
-      "/api": "http://localhost:8000",
-      "/dev": "http://localhost:8000",
+      "/api": API,
+      "/dev": API,
       "/channels": {
-        target: "ws://localhost:8000",
+        target: API.replace(/^http/, "ws"),
         ws: true,
       },
     },

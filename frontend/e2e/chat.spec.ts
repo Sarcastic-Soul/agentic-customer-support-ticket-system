@@ -89,3 +89,21 @@ test("an expired session goes back to the login form", async ({ page }) => {
   await page.goto("/chat");
   await expect(page.getByLabel("Email")).toBeVisible();
 });
+
+test("the dots stop when nothing comes back", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    localStorage.setItem("support-chat-customer", JSON.stringify({ email: "meera@example.com" }));
+  });
+  await mockApi(page);
+  await page.routeWebSocket(/\/channels\/web\/ws/, () => {});
+  await page.goto("/chat");
+  await expect(page.getByText("Online")).toBeVisible();
+  await page.getByPlaceholder("Type a message").fill("anyone there?");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByTestId("agent-progress")).toBeVisible();
+
+  await page.clock.runFor(46_000);
+  await expect(page.getByText("Your message is with our team.")).toBeVisible();
+  await expect(page.getByTestId("agent-progress")).toHaveCount(0);
+});

@@ -28,29 +28,36 @@ const WS_NOT_SIGNED_IN = 4401;
 // stop showing a stale "Checking your order".
 const PROGRESS_IDLE_MS = 30_000;
 
+/** What just happened in the chat, for a page that shows more than the chat
+ * itself (the run panel on /demo). */
+export type ChatActivity =
+  | { kind: "sent" }
+  | { kind: "progress"; progress: AgentProgress }
+  | { kind: "reply" };
+
 type Options = {
   history: ChatMessage[];
   loadHistory: () => Promise<ChatMessage[]>;
   onSignedOut: () => void;
+  onActivity?: (activity: ChatActivity) => void;
 };
 
 /** Owns the WebSocket connection to /channels/web/ws. The server knows the
- * customer from the session cookie. Reconnects with a
- * short fixed backoff if the connection drops - good enough for a prototype
- * chat widget, not a general-purpose reconnection library.
+ * customer from the session cookie. Reconnects after a short fixed wait if the
+ * connection drops.
  *
  * `history` seeds the message list, read once on mount. The WS only forwards
  * new replies, so after a dropped connection `loadHistory` fetches whatever
  * arrived in the gap. */
-export function useWebChat({ history, loadHistory, onSignedOut }: Options) {
+export function useWebChat({ history, loadHistory, onSignedOut, onActivity }: Options) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => history);
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [progress, setProgress] = useState<AgentProgress | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const callbacks = useRef({ loadHistory, onSignedOut });
+  const callbacks = useRef({ loadHistory, onSignedOut, onActivity });
   useEffect(() => {
-    callbacks.current = { loadHistory, onSignedOut };
+    callbacks.current = { loadHistory, onSignedOut, onActivity };
   });
 
   useEffect(() => {
@@ -88,7 +95,9 @@ export function useWebChat({ history, loadHistory, onSignedOut }: Options) {
           return;
         }
         if (frame.type === "progress") {
-          setProgress({ stage: frame.stage, agent: frame.agent ?? null, label: frame.label });
+          const step = { stage: frame.stage, agent: frame.agent ?? null, label: frame.label };
+          setProgress(step);
+          callbacks.current.onActivity?.({ kind: "progress", progress: step });
           clearIdle();
           idleTimer.current = setTimeout(() => setProgress(null), PROGRESS_IDLE_MS);
           return;
@@ -101,6 +110,7 @@ export function useWebChat({ history, loadHistory, onSignedOut }: Options) {
           ...prev,
           { id: crypto.randomUUID(), role: frame.role ?? "assistant", text: frame.text },
         ]);
+        callbacks.current.onActivity?.({ kind: "reply" });
       };
 
       socket.onclose = (event) => {
@@ -132,6 +142,7 @@ export function useWebChat({ history, loadHistory, onSignedOut }: Options) {
 
     setMessages((prev) => [...prev, { id: crypto.randomUUID(), role: "customer", text: trimmed }]);
     socketRef.current.send(JSON.stringify({ text: trimmed }));
+    callbacks.current.onActivity?.({ kind: "sent" });
   }, []);
 
   // The reply to a voice note arrives the same way a typed message's reply
@@ -151,6 +162,7 @@ export function useWebChat({ history, loadHistory, onSignedOut }: Options) {
         ...prev,
         { id: crypto.randomUUID(), role: "customer", text: data.transcript },
       ]);
+      callbacks.current.onActivity?.({ kind: "sent" });
     },
     [],
   );

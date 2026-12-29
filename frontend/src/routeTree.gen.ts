@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as ChatRouteImport } from './routes/chat'
 import { Route as ConsoleRouteImport } from './routes/console'
+import { Route as DemoRouteImport } from './routes/demo'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
 import { Route as AdminKbRouteImport } from './routes/admin.kb'
@@ -40,6 +41,11 @@ const ChatRoute = ChatRouteImport.update({
 const ConsoleRoute = ConsoleRouteImport.update({
   id: '/console',
   path: '/console',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DemoRoute = DemoRouteImport.update({
+  id: '/demo',
+  path: '/demo',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -88,6 +94,7 @@ export interface FileRoutesByFullPath {
   '/admin': typeof AdminRouteWithChildren
   '/chat': typeof ChatRoute
   '/console': typeof ConsoleRoute
+  '/demo': typeof DemoRoute
   '/login': typeof LoginRoute
   '/admin/kb': typeof AdminKbRoute
   '/admin/metrics': typeof AdminMetricsRoute
@@ -101,6 +108,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/chat': typeof ChatRoute
   '/console': typeof ConsoleRoute
+  '/demo': typeof DemoRoute
   '/login': typeof LoginRoute
   '/admin/kb': typeof AdminKbRoute
   '/admin/metrics': typeof AdminMetricsRoute
@@ -115,6 +123,7 @@ export interface FileRoutesById {
   '/admin': typeof AdminRouteWithChildren
   '/chat': typeof ChatRoute
   '/console': typeof ConsoleRoute
+  '/demo': typeof DemoRoute
   '/login': typeof LoginRoute
   '/admin/kb': typeof AdminKbRoute
   '/admin/metrics': typeof AdminMetricsRoute
@@ -131,6 +140,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/chat'
     | '/console'
+    | '/demo'
     | '/login'
     | '/admin/kb'
     | '/admin/metrics'
@@ -144,6 +154,7 @@ export interface FileRouteTypes {
     | '/'
     | '/chat'
     | '/console'
+    | '/demo'
     | '/login'
     | '/admin/kb'
     | '/admin/metrics'
@@ -157,6 +168,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/chat'
     | '/console'
+    | '/demo'
     | '/login'
     | '/admin/kb'
     | '/admin/metrics'
@@ -172,6 +184,7 @@ export interface RootRouteChildren {
   AdminRoute: typeof AdminRouteWithChildren
   ChatRoute: typeof ChatRoute
   ConsoleRoute: typeof ConsoleRoute
+  DemoRoute: typeof DemoRoute
   LoginRoute: typeof LoginRoute
   ConsoleApprovalsRoute: typeof ConsoleApprovalsRoute
 }
@@ -204,6 +217,13 @@ declare module '@tanstack/react-router' {
       path: '/console'
       fullPath: '/console'
       preLoaderRoute: typeof ConsoleRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/demo': {
+      id: '/demo'
+      path: '/demo'
+      fullPath: '/demo'
+      preLoaderRoute: typeof DemoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -300,6 +320,7 @@ const rootRouteChildren: RootRouteChildren = {
   AdminRoute: AdminRouteWithChildren,
   ChatRoute: ChatRoute,
   ConsoleRoute: ConsoleRoute,
+  DemoRoute: DemoRoute,
   LoginRoute: LoginRoute,
   ConsoleApprovalsRoute: ConsoleApprovalsRoute,
 }

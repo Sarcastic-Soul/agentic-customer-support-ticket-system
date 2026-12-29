@@ -8,6 +8,7 @@ from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.console import router as console_router
 from app.api.customer import router as customer_router
+from app.api.demo import router as demo_router
 from app.api.dev import router as dev_router
 from app.api.kb import router as kb_router
 from app.config import settings
@@ -56,6 +57,7 @@ def create_app() -> FastAPI:
     if settings.is_dev:
         # Simulators let anyone write in as any customer
         app.include_router(dev_router)
+        app.include_router(demo_router)
     app.include_router(web_ws_router)
     app.include_router(whatsapp_router)
     app.include_router(voice_router)
