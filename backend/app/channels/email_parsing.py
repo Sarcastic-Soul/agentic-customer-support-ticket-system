@@ -11,9 +11,8 @@ from email.utils import parseaddr
 
 # Crude but effective: catches the most common quoted-reply openers across
 # Gmail, Outlook and Apple Mail without needing a full quote-detection
-# library. A stray signature or quote line surviving occasionally is an
-# accepted rough edge, not a bug to chase (prototype scope, see
-# docs/decisions/0003-prototype-scope.md).
+# library. A stray signature or quote line getting through now and then is
+# harmless: the agent just reads a little extra text.
 _QUOTE_MARKERS = [
     re.compile(r"^On .+ wrote:\s*$", re.MULTILINE),
     re.compile(r"^-{2,}\s*Original Message\s*-{2,}", re.MULTILINE | re.IGNORECASE),

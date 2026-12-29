@@ -68,6 +68,11 @@ class EmailAdapter:
         used a Message-ID formatted like an address) but would have mailed
         the wrong "address" - a Message-ID string - in real use.
         """
+        if not (settings.support_email and settings.support_email_app_password):
+            # No account (simulator, tests, eval): nothing to log in to
+            logger.info("email_not_configured", thread_id=reply.external_thread_id)
+            return DeliveryReceipt(ok=False, detail="email is not set up (no account)")
+
         to_address, in_reply_to, subject = await self._reply_context(reply.external_thread_id)
         if to_address is None:
             logger.warning(

@@ -69,6 +69,11 @@ class ChannelAdapter(Protocol):
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _MD_EMPHASIS_RE = re.compile(r"(\*\*|__|\*|`)")
 _URL_RE = re.compile(r"https?://\S+")
+# [1], [2, 3], and tool names or raw results the model sometimes cites the same
+# way: [list_recent_orders], [orders: []]. A markdown link is left alone.
+_SOURCE_MARK_RE = re.compile(
+    r"\s*\[(?:\d+(?:\s*,\s*\d+)*|[a-z_]+(?:[:(,](?:[^\[\]]|\[[^\[\]]*\])*)?)\](?!\()"
+)
 
 
 def format_for_style(text: str, style: ResponseStyle) -> str:
@@ -77,7 +82,11 @@ def format_for_style(text: str, style: ResponseStyle) -> str:
     stripping is a no-op for channels that allow markdown (web); it's what
     makes WhatsApp and voice's `markdown=False` style() actually mean
     something, rather than just being a declared-but-unenforced field.
+
+    Source marks are for verify and the run trace, which keep them. They mean
+    nothing to a customer.
     """
+    text = _SOURCE_MARK_RE.sub("", text).strip()
     if not style.markdown:
         text = _MD_LINK_RE.sub(r"\1", text)
         text = _MD_EMPHASIS_RE.sub("", text)

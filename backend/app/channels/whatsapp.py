@@ -24,8 +24,7 @@ logger = get_logger(__name__)
 
 # Twilio returns a specific error when a free-form message is sent outside
 # the 24-hour customer service window - only template messages work there,
-# which this
-# prototype doesn't implement. Recognizing it lets us log something useful
+# and those are not implemented. Recognizing it lets us log something useful
 # instead of a generic send failure.
 OUTSIDE_WINDOW_ERROR_CODE = 63016
 
@@ -38,7 +37,11 @@ class WhatsAppAdapter:
     channel = Channel.whatsapp
 
     def __init__(self, client: Client | None = None):
-        self._client = client or Client(settings.twilio_account_sid, settings.twilio_auth_token)
+        # No account (simulator, tests, eval): nothing to call
+        self._client = client or (
+            Client(settings.twilio_account_sid, settings.twilio_auth_token)
+            if settings.twilio_account_sid and settings.twilio_auth_token else None
+        )
 
     async def parse(self, payload: dict) -> InboundMessage:
         """payload is the form-decoded Twilio webhook body - see
@@ -91,6 +94,9 @@ class WhatsAppAdapter:
             return "(voice note received - could not be transcribed)"
 
     async def send(self, reply: OutboundMessage) -> DeliveryReceipt:
+        if self._client is None:
+            logger.info("whatsapp_not_configured", to=reply.external_thread_id)
+            return DeliveryReceipt(ok=False, detail="WhatsApp is not set up (no Twilio account)")
         try:
             # Twilio's client is blocking - keep it off the event loop
             message = await asyncio.to_thread(
@@ -106,7 +112,7 @@ class WhatsAppAdapter:
                     "whatsapp_outside_service_window",
                     to=reply.external_thread_id,
                     detail="customer's 24h service window has closed - template "
-                    "messages are not implemented in this prototype",
+                    "messages are not implemented",
                 )
             else:
                 logger.warning("whatsapp_send_failed", to=reply.external_thread_id, error=str(exc))

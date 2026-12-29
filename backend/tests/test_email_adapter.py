@@ -7,9 +7,18 @@ SMTP call itself is mocked, no real mailbox needed.
 
 from unittest.mock import patch
 
+import pytest
+
 from app.channels.base import OutboundMessage
 from app.channels.email import EmailAdapter
 from app.models import Conversation, Customer, CustomerIdentity, Message, Ticket
+
+
+@pytest.fixture(autouse=True)
+def _email_account(monkeypatch):
+    """Sending needs an account; _send_sync is patched, so nothing goes out."""
+    monkeypatch.setattr("app.channels.email.settings.support_email", "help@example.com")
+    monkeypatch.setattr("app.channels.email.settings.support_email_app_password", "x")
 
 
 async def _make_thread(session, *, thread_id: str, subject: str | None) -> Conversation:
@@ -128,3 +137,14 @@ async def test_send_success_returns_message_id():
 
     assert receipt.ok is True
     assert receipt.detail == "generated-id@example.com"
+
+
+async def test_no_account_means_no_login(monkeypatch):
+    monkeypatch.setattr("app.channels.email.settings.support_email", "")
+    adapter = EmailAdapter()
+    with patch.object(adapter, "_send_sync") as mock_send:
+        receipt = await adapter.send(
+            OutboundMessage(channel="email", external_thread_id="x", text="hi")
+        )
+    mock_send.assert_not_called()
+    assert not receipt.ok and "not set up" in receipt.detail

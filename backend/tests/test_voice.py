@@ -80,6 +80,24 @@ def test_format_for_style_leaves_markdown_untouched_when_allowed():
     assert format_for_style(text, style) == text
 
 
+@pytest.mark.parametrize("markdown", [True, False])
+@pytest.mark.parametrize(
+    ("draft", "sent"),
+    [
+        ("Refunds take 5-7 days [1]. It starts in 24 hours [1, 3].",
+         "Refunds take 5-7 days. It starts in 24 hours."),
+        ("I couldn't find any orders [list_recent_orders]. Which one is it?",
+         "I couldn't find any orders. Which one is it?"),
+        ("No orders in our records [orders: []]. Which one is it?",
+         "No orders in our records. Which one is it?"),
+        ("Your order [ORD-10004] has shipped.", "Your order [ORD-10004] has shipped."),
+    ],
+)
+def test_source_marks_never_reach_a_customer(draft, sent, markdown):
+    style = ResponseStyle(max_length=500, markdown=markdown)
+    assert format_for_style(draft, style) == sent
+
+
 def test_format_for_style_truncates_to_max_length():
     style = ResponseStyle(max_length=20, markdown=True)
     text = "a" * 50

@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 
-from app.channels.base import OutboundMessage
+from app.channels.base import Channel, OutboundMessage
 from app.channels.whatsapp import OUTSIDE_WINDOW_ERROR_CODE, WhatsAppAdapter
 from app.ingress.whatsapp import verify_signature
 from app.voice.stt import TranscriptionError
@@ -216,3 +216,14 @@ def test_verify_signature_rejects_tampered_body(monkeypatch):
     # signature was computed for a different body - must not validate
     tampered = {"Body": "give me a refund"}
     assert verify_signature("/channels/whatsapp/webhook", tampered, signature) is False
+
+
+async def test_no_twilio_account_means_no_call(monkeypatch):
+    monkeypatch.setattr("app.channels.whatsapp.settings.twilio_account_sid", "")
+    receipt = await WhatsAppAdapter().send(
+        OutboundMessage(
+            channel=Channel.whatsapp, conversation_id=1, external_thread_id="+910000000000",
+            text="hello",
+        )
+    )
+    assert not receipt.ok and "not set up" in receipt.detail
