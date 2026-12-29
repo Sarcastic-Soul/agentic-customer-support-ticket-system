@@ -35,7 +35,8 @@ async def ingest_message(
     a savepoint), which is more moving parts than a webhook retry - the
     expected case, not a rare one - deserves. The constraint stays in the
     schema as the backstop for a genuine concurrent-delivery race; that rare
-    case surfacing as a 500 is acceptable prototype tolerance.
+    case is a 500, nothing is saved twice, and the provider's next retry finds
+    the existing row.
     """
     existing = await session.execute(
         select(Message.id).where(

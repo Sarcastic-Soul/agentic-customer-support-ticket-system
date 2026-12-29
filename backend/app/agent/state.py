@@ -1,6 +1,6 @@
 """Graph state for prepare -> classify -> hard_route -> supervisor ->
 retrieve -> specialist (x1-2, in parallel) -> reconcile -> commit -> answer
--> verify -> respond | escalate.
+-> verify -> respond | escalate -> wait_for_person.
 
 `customer_id` and `ticket_id` are set by the worker before the graph runs
 and never written to by a node from model output - see CLAUDE.md
@@ -23,7 +23,7 @@ class RetrievedChunkDict(TypedDict):
 
 
 class HistoryMessage(TypedDict):
-    role: str  # customer | assistant
+    role: str  # customer | assistant | support person
     body: str
 
 
@@ -48,6 +48,8 @@ class AgentState(TypedDict):
     external_thread_id: str
     latest_message: str
     history: list[HistoryMessage]
+    # (reason_code, priority) when the message's own wording asks for a person
+    person_trigger: tuple[str, str] | None
 
     # classify
     intent: str | None

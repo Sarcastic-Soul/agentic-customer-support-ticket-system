@@ -21,7 +21,7 @@ class AgentRun(Base):
     ticket_id: Mapped[int | None] = mapped_column(ForeignKey("tickets.id", ondelete="CASCADE"))
     message_id: Mapped[int | None] = mapped_column(ForeignKey("messages.id"))
     thread_id: Mapped[str]  # LangGraph checkpoint thread id
-    trigger: Mapped[str]  # inbound_message | resume | retry
+    trigger: Mapped[str]  # inbound_message | returned_to_ai
     outcome: Mapped[str | None]  # answered | escalated | failed | no_op
     intent: Mapped[str | None]
     confidence: Mapped[float | None] = mapped_column(Numeric(4, 3))

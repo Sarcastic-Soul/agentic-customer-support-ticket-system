@@ -14,8 +14,9 @@ async def resolve_customer(
     session: AsyncSession, *, channel: str, external_id: str
 ) -> tuple[Customer, bool]:
     """Return (customer, created). Creates an unverified customer on first
-    contact from a new (channel, external_id) pair rather than rejecting it -
-    a prototype default; account-specific tools still require verification.
+    contact from a new (channel, external_id) pair rather than rejecting it, so
+    a stranger can still ask general questions; account-specific tools still
+    require verification.
     """
     result = await session.execute(
         select(CustomerIdentity).where(

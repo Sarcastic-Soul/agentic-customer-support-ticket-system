@@ -328,11 +328,18 @@ async def get_ticket_runs(
 # ---------- metrics ----------
 
 _CLOSED_STATUSES = ("closed",)
-_ESCALATED_STATUSES = ("escalated", "human_working")
 
 
-def _was_escalated(ticket: Ticket) -> bool:
-    return ticket.status in _ESCALATED_STATUSES or ticket.resolution == "human_resolved"
+async def _handed_over(session: AsyncSession, since: datetime) -> set[int]:
+    """Tickets that went to a person at any point. Read from the escalations
+    themselves: a ticket's status forgets it once the ticket is closed or
+    handed back to the AI."""
+    rows = await session.execute(
+        select(Escalation.ticket_id)
+        .join(Ticket, Ticket.id == Escalation.ticket_id)
+        .where(Ticket.created_at >= since)
+    )
+    return set(rows.scalars())
 
 
 def _avg(values: list[float]) -> float | None:
@@ -352,13 +359,14 @@ async def metrics_overview(
 ) -> dict:
     since = datetime.now(UTC) - timedelta(days=range_days)
     tickets = await _tickets_since(session, since)
+    handed_over = await _handed_over(session, since)
 
     total = len(tickets)
     open_count = sum(1 for t in tickets if t.status not in _CLOSED_STATUSES)
     ai_resolved = sum(1 for t in tickets if t.resolution == "ai_resolved")
     human_resolved = sum(1 for t in tickets if t.resolution == "human_resolved")
     resolved_total = ai_resolved + human_resolved
-    escalated = sum(1 for t in tickets if _was_escalated(t))
+    escalated = sum(1 for t in tickets if t.id in handed_over)
 
     response_times = [
         (t.first_response_at - t.created_at).total_seconds()
@@ -395,6 +403,7 @@ async def metrics_channels(
 ) -> list[dict]:
     since = datetime.now(UTC) - timedelta(days=range_days)
     tickets = await _tickets_since(session, since)
+    handed_over = await _handed_over(session, since)
 
     by_channel: dict[str, list[Ticket]] = {}
     for t in tickets:
@@ -405,7 +414,7 @@ async def metrics_channels(
             "channel": channel,
             "count": len(rows),
             "ai_resolved": sum(1 for t in rows if t.resolution == "ai_resolved"),
-            "escalated": sum(1 for t in rows if _was_escalated(t)),
+            "escalated": sum(1 for t in rows if t.id in handed_over),
         }
         for channel, rows in sorted(by_channel.items())
     ]
@@ -417,6 +426,7 @@ async def metrics_intents(
 ) -> list[dict]:
     since = datetime.now(UTC) - timedelta(days=range_days)
     tickets = await _tickets_since(session, since, require_intent=True)
+    handed_over = await _handed_over(session, since)
 
     by_intent: dict[str, list[Ticket]] = {}
     for t in tickets:
@@ -426,7 +436,7 @@ async def metrics_intents(
         {
             "intent": intent,
             "count": len(rows),
-            "escalation_rate": round(sum(1 for t in rows if _was_escalated(t)) / len(rows), 3),
+            "escalation_rate": round(sum(1 for t in rows if t.id in handed_over) / len(rows), 3),
         }
         for intent, rows in sorted(by_intent.items(), key=lambda kv: -len(kv[1]))
     ]

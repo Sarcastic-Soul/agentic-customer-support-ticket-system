@@ -61,7 +61,7 @@ HUMAN_AGENTS = [
 
 TRUNCATE_TABLES = [
     "tool_calls", "agent_steps", "agent_runs",
-    "escalations", "ticket_events", "tickets",
+    "corrections", "escalations", "ticket_events", "tickets",
     "messages", "raw_events", "conversations",
     "refunds", "transactions", "order_item_changes", "order_items", "shipments", "orders",
     "payment_methods", "product_variants",

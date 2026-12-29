@@ -22,7 +22,7 @@ ALGORITHM = "HS256"
 # Customers get tokens signed with the same key (app/core/customer_auth.py).
 # Their ids overlap with staff ids, so the type must be checked, not just "sub".
 TOKEN_TYPE = "agent"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # a day - a prototype console, not a bank
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # a day: one login per shift
 
 _security = HTTPBearer()
 

@@ -1,16 +1,14 @@
 from datetime import UTC, datetime
-from decimal import Decimal
 
 from langchain_core.runnables import RunnableConfig
-from sqlalchemy import select
 
 from app.agent.state import AgentState
+from app.agent.steps import finish_run
 from app.channels.base import Channel, format_for_style
 from app.channels.registry import get_adapter
 from app.core.outbound import queue_message
 from app.core.tickets import transition_ticket
-from app.llm.pricing import estimate_cost_usd
-from app.models import AgentRun, AgentStep, Ticket
+from app.models import Ticket
 
 
 async def respond_node(state: AgentState, config: RunnableConfig) -> dict:
@@ -38,27 +36,6 @@ async def respond_node(state: AgentState, config: RunnableConfig) -> dict:
         if ticket.first_response_at is None:
             ticket.first_response_at = datetime.now(UTC)
 
-    run = await session.get(AgentRun, state["run_id"])
-    if run is not None:
-        run.outcome = state["outcome"]
-        run.intent = state["intent"]
-        run.confidence = state["intent_confidence"]
-        run.finished_at = datetime.now(UTC)
-
-        steps = (
-            await session.execute(select(AgentStep).where(AgentStep.run_id == state["run_id"]))
-        ).scalars().all()
-        run.total_tokens_in = sum(s.tokens_in or 0 for s in steps)
-        run.total_tokens_out = sum(s.tokens_out or 0 for s in steps)
-        run.est_cost_usd = sum(
-            (
-                estimate_cost_usd(s.model.split(":", 1)[1], s.tokens_in or 0, s.tokens_out or 0)
-                for s in steps
-                if s.model
-            ),
-            Decimal(0),
-        )
-        run.latency_ms = sum(s.latency_ms or 0 for s in steps)
-
+    await finish_run(session, state, outcome=state["outcome"])
     await session.flush()
     return {}

@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +17,7 @@ from app.core.locks import conversation_lock
 from app.core.outbound import deliver_pending, queue_message
 from app.core.tickets import transition_ticket
 from app.db.session import get_session
+from app.logging import get_logger
 from app.models import (
     Customer,
     Escalation,
@@ -28,6 +29,8 @@ from app.models import (
     TicketEvent,
     Transaction,
 )
+
+logger = get_logger(__name__)
 
 router = APIRouter(
     prefix="/api/console", tags=["console"], dependencies=[Depends(get_current_agent)]
@@ -70,7 +73,7 @@ class ReplyRequest(BaseModel):
 
 
 class ReturnToAIRequest(BaseModel):
-    note: str
+    note: str = Field(min_length=1)
 
 
 class ResolveRequest(BaseModel):
@@ -215,6 +218,8 @@ async def send_reply(
         session, conversation_id=conversation_id, channel=ticket.channel,
         role="human_agent", text=body.text,
     )
+    if ticket.first_response_at is None:
+        ticket.first_response_at = datetime.now(UTC)
     await session.commit()
     await deliver_pending(session, conversation_id)
     return {"sent": True, "delivered": reply.delivery_status == "sent"}
@@ -226,6 +231,8 @@ async def return_to_ai(
 ) -> dict:
     """Resumes the paused graph with the human's note - the AI continues
     from its checkpoint, not from scratch (see app/agent/run.resume_agent).
+    If the AI fails, the ticket goes back to the person: it must never sit
+    with an AI that isn't going to answer.
     """
     escalation = await session.get(Escalation, escalation_id)
     if escalation is None:
@@ -239,18 +246,43 @@ async def return_to_ai(
         await session.refresh(escalation, with_for_update=True)
         if escalation.status not in ("claimed", "queued"):
             raise HTTPException(409, f"escalation is already {escalation.status}")
+        ticket_id, was_claimed = ticket.id, escalation.status == "claimed"
 
         escalation.status = "returned_to_ai"
         escalation.human_note = body.note
         await transition_ticket(session, ticket, "ai_working", actor_type="human")
         await session.flush()
 
-        final_state = await resume_agent(
-            session, ticket_id=ticket.id,
-            resume_payload={"action": "return_to_ai", "note": body.note},
-            publish_progress=True,
-        )
+        try:
+            final_state = await resume_agent(
+                session, ticket_id=ticket_id,
+                resume_payload={"action": "return_to_ai", "note": body.note},
+                publish_progress=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - whatever broke, a person keeps the ticket
+            logger.exception("return_to_ai_failed", ticket_id=ticket_id)
+            await _keep_with_person(session, escalation_id, was_claimed=was_claimed)
+            raise HTTPException(
+                502, "The AI couldn't take this back, so it is still with you."
+            ) from exc
     return {"resumed": True, "outcome": final_state.get("outcome")}
+
+
+async def _keep_with_person(
+    session: AsyncSession, escalation_id: int, *, was_claimed: bool
+) -> None:
+    await session.rollback()
+    escalation = await session.get(Escalation, escalation_id, populate_existing=True)
+    ticket = await session.get(Ticket, escalation.ticket_id, populate_existing=True)
+    escalation.status = "claimed" if was_claimed else "queued"
+    if ticket.status == "ai_working":  # the failed run had already saved this
+        await transition_ticket(
+            session, ticket, "escalated", actor_type="system",
+            payload={"reason": "the AI failed after the handback"},
+        )
+        if was_claimed:
+            await transition_ticket(session, ticket, "human_working", actor_type="system")
+    await session.commit()
 
 
 @router.post("/escalations/{escalation_id}/resolve")
@@ -259,8 +291,7 @@ async def resolve_escalation(
 ) -> dict:
     """Marks the escalation (and ticket) resolved. Does not resume the
     paused graph - there is nothing more for the AI to do, and an
-    interrupted LangGraph thread left unresumed is inert, not a leak (its
-    agent_run just never gets a finished_at).
+    interrupted LangGraph thread left unresumed is inert, not a leak.
     """
     escalation = await session.get(Escalation, escalation_id)
     if escalation is None:

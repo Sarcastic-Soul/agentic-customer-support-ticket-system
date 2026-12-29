@@ -13,11 +13,12 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.graph import get_graph
+from app.agent.nodes.escalate import last_customer_message
 from app.agent.progress import web_progress_publisher
 from app.agent.state import AgentState
 from app.config import settings
 from app.core.outbound import deliver_pending
-from app.models import AgentRun, Ticket
+from app.models import AgentRun, Conversation, Ticket
 from app.observability import flush_traces, trace_config
 
 
@@ -74,6 +75,7 @@ async def run_agent(
     message_id: int | None,
     latest_message: str,
     trigger: str = "inbound_message",
+    human_note: str | None = None,
     owns_session: bool = True,
     publish_progress: bool = False,
 ) -> AgentState:
@@ -117,7 +119,7 @@ async def run_agent(
         # ticket thread's checkpoint so repeated unclear turns still add up.
         "escalation_reason_code": None,
         "escalation_priority": None,
-        "human_note": None,
+        "human_note": human_note,
         "outcome": None,
     }
 
@@ -155,18 +157,42 @@ async def resume_agent(
     owns_session: bool = True,
     publish_progress: bool = False,
 ) -> AgentState:
-    """Resumes a graph paused at escalate_node's interrupt() - the console's
-    "return to AI" action. Same thread_id as the original run
-    (f"ticket:{ticket_id}"), so LangGraph loads the checkpointed state and
-    continues inside escalate_node from the interrupt() call, not from
-    scratch. Runs against a fresh session by default (console requests are
-    not the worker's session), same commit-vs-flush rule as run_agent.
+    """The console's "return to AI" action. Same thread_id as the original run
+    (f"ticket:{ticket_id}"), so LangGraph loads the saved state and carries on
+    from wait_for_person, not from scratch. Same commit-vs-flush rule as
+    run_agent.
+
+    A ticket that reached a person because the AI crashed has no paused run to
+    carry on. That one starts over on the customer's last message, with the
+    person's note.
     """
     graph = await get_graph()
     thread_id = f"ticket:{ticket_id}"
     # The paused state knows which channel the customer is on
     snapshot = await graph.aget_state({"configurable": {"thread_id": thread_id}})
     paused = snapshot.values if snapshot else {}
+    ticket = await session.get(Ticket, ticket_id)
+
+    if not any(task.interrupts for task in snapshot.tasks):
+        conversation = await session.get(Conversation, ticket.conversation_id)
+        latest = await last_customer_message(session, conversation.id)
+        if latest is None:
+            raise ValueError(f"ticket {ticket_id} has no customer message to answer")
+        ticket.ai_turns = 0
+        return await run_agent(
+            session,
+            ticket_id=ticket_id,
+            conversation_id=conversation.id,
+            customer_id=ticket.customer_id,
+            channel=ticket.channel,
+            external_thread_id=conversation.external_thread_id,
+            message_id=latest.id,
+            latest_message=latest.body_redacted or latest.body,
+            trigger="returned_to_ai",
+            human_note=resume_payload.get("note"),
+            owns_session=owns_session,
+            publish_progress=publish_progress,
+        )
 
     try:
         async with _graph_config(
@@ -181,11 +207,8 @@ async def resume_agent(
             final_state = await graph.ainvoke(Command(resume=resume_payload), config=config)
     except Exception:
         if owns_session:
-            await session.commit()
-        else:
-            await session.flush()
+            await session.rollback()
         raise
 
-    ticket = await session.get(Ticket, ticket_id)
     await _save_then_send(session, ticket.conversation_id, owns_session=owns_session)
     return final_state

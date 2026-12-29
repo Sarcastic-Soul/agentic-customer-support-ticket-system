@@ -94,10 +94,12 @@ export function errorMessage(error: unknown): string {
   if (!(error instanceof Error)) return "Something went wrong.";
   const match = /^(\d{3})\b/.exec(error.message);
   if (match?.[1] === "404") return "Not found. It may have been removed.";
-  if (match?.[1]?.startsWith("5")) return "The server had a problem. Try again in a moment.";
   if (error.message === "Failed to fetch") return "Could not reach the server. Check that the API is running.";
+  // Before the 5xx line: a crash has no detail, so one that does is a message
+  // written for staff, like "The AI couldn't take this back".
   const detail = fastApiDetail(error.message);
   if (detail) return detail;
+  if (match?.[1]?.startsWith("5")) return "The server had a problem. Try again in a moment.";
   return error.message;
 }
 

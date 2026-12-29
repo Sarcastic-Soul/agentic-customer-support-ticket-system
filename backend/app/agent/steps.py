@@ -4,11 +4,15 @@ node writes one, success or failure.
 """
 
 import asyncio
+from datetime import UTC, datetime
+from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AgentStep
+from app.agent.state import AgentState
+from app.llm.pricing import estimate_cost_usd
+from app.models import AgentRun, AgentStep
 
 
 async def record_step(
@@ -46,6 +50,34 @@ async def record_step(
     session.add(step)
     await session.flush()
     return step
+
+
+async def finish_run(session: AsyncSession, state: AgentState, *, outcome: str | None) -> None:
+    """Fills in the agent_runs row: how it ended, what it cost, how long it took.
+    Called when a reply is queued and when a ticket is handed to a person. A run
+    that a person hands back is finished a second time, with the new totals.
+    """
+    run = await session.get(AgentRun, state["run_id"])
+    if run is None:
+        return
+    steps = (
+        await session.execute(select(AgentStep).where(AgentStep.run_id == run.id))
+    ).scalars().all()
+    run.outcome = outcome
+    run.intent = state["intent"]
+    run.confidence = state["intent_confidence"]
+    run.finished_at = datetime.now(UTC)
+    run.total_tokens_in = sum(s.tokens_in or 0 for s in steps)
+    run.total_tokens_out = sum(s.tokens_out or 0 for s in steps)
+    run.est_cost_usd = sum(
+        (
+            estimate_cost_usd(s.model.split(":", 1)[1], s.tokens_in or 0, s.tokens_out or 0)
+            for s in steps
+            if s.model
+        ),
+        Decimal(0),
+    )
+    run.latency_ms = sum(s.latency_ms or 0 for s in steps)
 
 
 def session_lock(session: AsyncSession) -> asyncio.Lock:

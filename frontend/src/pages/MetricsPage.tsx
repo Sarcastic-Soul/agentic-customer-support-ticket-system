@@ -89,11 +89,17 @@ export function MetricsPage() {
           <div className="mt-6 grid grid-cols-2 border-t border-l border-rule-strong bg-surface lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
             <div className="col-span-2 border-r border-b border-rule-strong p-5 lg:col-span-1 lg:row-span-2">
               <p className="text-sm text-ink-2">Resolved by the AI alone</p>
-              <div className="mt-3 font-display text-6xl leading-none font-semibold tracking-tight text-ink tabular">
-                {o ? percent(o.ai_resolution_rate) : <Skeleton className="h-14 w-36" />}
-              </div>
+              {o && o.ai_resolution_rate == null ? (
+                <p className="mt-3 font-display text-2xl leading-tight font-semibold text-ink">No number yet</p>
+              ) : (
+                <div className="mt-3 font-display text-6xl leading-none font-semibold tracking-tight text-ink tabular">
+                  {o ? percent(o.ai_resolution_rate) : <Skeleton className="h-14 w-36" />}
+                </div>
+              )}
               <p className="mt-4 max-w-[30ch] text-sm text-ink-3">
-                Share of closed tickets the AI finished without handing them to a person.
+                {o && o.ai_resolution_rate == null
+                  ? "It shows up once a ticket in this range is resolved. AI tickets count after a day with no new message."
+                  : "Share of resolved tickets that never went to a person. Answered and quiet for a day counts as resolved."}
               </p>
             </div>
             <Figure label="Tickets" value={o?.total_tickets.toLocaleString()} note={o && `${o.closed_tickets} closed`} />

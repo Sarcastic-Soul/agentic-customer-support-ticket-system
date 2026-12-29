@@ -38,9 +38,8 @@ async def _escalate_on_failure(
     paged - deliberately deterministic, no LLM call of its own, so it works
     even in exactly the scenario that triggered it (both providers dead).
 
-    Idempotency guard mirrors escalate_node's: arq may retry a failed job,
-    and a second identical failure must not create a second escalation or
-    send the apology twice.
+    arq may retry a failed job, and a second identical failure must not create
+    a second escalation or send the apology twice.
     """
     if "escalated" not in ALLOWED_TRANSITIONS.get(ticket.status, set()):
         return
@@ -50,7 +49,7 @@ async def _escalate_on_failure(
             select(Escalation).where(
                 Escalation.ticket_id == ticket.id,
                 Escalation.reason_code == SYSTEM_ERROR_REASON,
-                Escalation.status != "resolved",
+                Escalation.status.in_(("queued", "claimed")),
             )
         )
     ).scalars().first()
@@ -212,20 +211,10 @@ async def _handle_locked(session: AsyncSession, message_id: int, *, owns_session
         await deliver_pending(session, conversation.id, owns_session=owns_session)
         return
 
-    # final_state["outcome"] is set by answer_node ("answered") before
-    # verify_node ever runs, and is never updated if verify then routes
-    # to escalate_node instead of respond_node - the graph pauses at
-    # interrupt() with that stale value still in state. The ticket's own
-    # (freshly committed) status is what actually happened.
-    await session.refresh(ticket)
-    actual_outcome = (
-        "escalated" if ticket.status in ("escalated", "human_working")
-        else final_state["outcome"]
-    )
     logger.info(
         "handle_message_done",
         message_id=message_id,
         ticket_id=ticket.id,
         intent=final_state["intent"],
-        outcome=actual_outcome,
+        outcome=final_state["outcome"],
     )

@@ -4,7 +4,7 @@ from app.agent.checkpoint import get_checkpointer
 from app.agent.nodes.answer import answer_node
 from app.agent.nodes.classify import classify_node
 from app.agent.nodes.commit import commit_node
-from app.agent.nodes.escalate import escalate_node, route_after_escalate
+from app.agent.nodes.escalate import escalate_node, route_after_wait, wait_for_person_node
 from app.agent.nodes.hard_route import hard_route_node, route_after_hard_route
 from app.agent.nodes.prepare import prepare_node
 from app.agent.nodes.reconcile import reconcile_node, route_after_reconcile
@@ -23,7 +23,7 @@ async def get_graph():
     supervisor -> retrieve -[specialist x1-2 in parallel | reconcile]
     specialist -> reconcile -[escalate|commit]
     commit -> answer -> verify -[escalate|answer(repair)|respond]
-    escalate -[answer(resume, human note)|END]
+    escalate -> wait_for_person (paused) -[answer(human note)|END]
     respond -> END
 
     Compiled once and cached - the checkpointer's pool is a long-lived
@@ -47,6 +47,7 @@ async def get_graph():
     builder.add_node("answer", answer_node)
     builder.add_node("verify", verify_node)
     builder.add_node("escalate", escalate_node)
+    builder.add_node("wait_for_person", wait_for_person_node)
     builder.add_node("respond", respond_node)
 
     builder.set_entry_point("prepare")
@@ -70,8 +71,9 @@ async def get_graph():
         route_after_verify,
         {"escalate": "escalate", "answer": "answer", "respond": "respond"},
     )
+    builder.add_edge("escalate", "wait_for_person")
     builder.add_conditional_edges(
-        "escalate", route_after_escalate, {"answer": "answer", "end": END}
+        "wait_for_person", route_after_wait, {"answer": "answer", "end": END}
     )
     builder.add_edge("respond", END)
 
