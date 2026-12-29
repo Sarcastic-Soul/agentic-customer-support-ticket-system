@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { clearCustomer, getStoredCustomer, type CustomerSession } from "../../lib/customer";
+import { getStoredCustomer, logout, type CustomerSession } from "../../lib/customer";
 import { ChatWindow } from "./ChatWindow";
 import { EmailGate } from "./EmailGate";
 
@@ -12,9 +12,10 @@ export function ChatPage() {
 
   return (
     <ChatWindow
+      key={customer.email}
       customer={customer}
-      onSwitchUser={() => {
-        clearCustomer();
+      onSignedOut={() => {
+        void logout();
         setCustomer(null);
       }}
     />

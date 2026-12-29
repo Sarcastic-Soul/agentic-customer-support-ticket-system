@@ -16,7 +16,8 @@ from app.agent.graph import get_graph
 from app.agent.progress import web_progress_publisher
 from app.agent.state import AgentState
 from app.config import settings
-from app.models import AgentRun
+from app.core.outbound import deliver_pending
+from app.models import AgentRun, Ticket
 from app.observability import flush_traces, trace_config
 
 
@@ -49,6 +50,17 @@ async def _graph_config(
             await redis.aclose()
         # Langfuse's flush blocks on the export - keep it off the event loop
         await asyncio.to_thread(flush_traces)
+
+
+async def _save_then_send(
+    session: AsyncSession, conversation_id: int, *, owns_session: bool
+) -> None:
+    """The nodes only queue replies; nothing goes out until the run is saved."""
+    if owns_session:
+        await session.commit()
+    else:
+        await session.flush()
+    await deliver_pending(session, conversation_id, owns_session=owns_session)
 
 
 async def run_agent(
@@ -131,10 +143,7 @@ async def run_agent(
             await session.flush()
         raise
 
-    if owns_session:
-        await session.commit()
-    else:
-        await session.flush()
+    await _save_then_send(session, conversation_id, owns_session=owns_session)
     return final_state
 
 
@@ -177,8 +186,6 @@ async def resume_agent(
             await session.flush()
         raise
 
-    if owns_session:
-        await session.commit()
-    else:
-        await session.flush()
+    ticket = await session.get(Ticket, ticket_id)
+    await _save_then_send(session, ticket.conversation_id, owns_session=owns_session)
     return final_state

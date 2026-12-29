@@ -19,25 +19,39 @@ export type AgentProgress = {
 
 type Frame =
   | { type: "progress"; stage: string; agent?: string | null; label: string }
-  | { type?: "reply"; text: string };
+  | { type?: "reply"; role?: "assistant" | "human_agent"; text: string };
+
+// The server's "not signed in" close code (backend/app/ingress/web.py)
+const WS_NOT_SIGNED_IN = 4401;
 
 // A run that goes quiet this long has stalled or been handed to a person -
 // stop showing a stale "Checking your order".
 const PROGRESS_IDLE_MS = 30_000;
 
-/** Owns the WebSocket connection to /channels/web/ws. Reconnects with a
+type Options = {
+  history: ChatMessage[];
+  loadHistory: () => Promise<ChatMessage[]>;
+  onSignedOut: () => void;
+};
+
+/** Owns the WebSocket connection to /channels/web/ws. The server knows the
+ * customer from the session cookie. Reconnects with a
  * short fixed backoff if the connection drops - good enough for a prototype
  * chat widget, not a general-purpose reconnection library.
  *
- * `history` seeds the initial message list (fetched separately over REST,
- * since the WS itself only forwards new replies going forward, never past
- * ones) - only read once, on mount, not re-applied on change. */
-export function useWebChat(sessionId: string, history: ChatMessage[] = []) {
+ * `history` seeds the message list, read once on mount. The WS only forwards
+ * new replies, so after a dropped connection `loadHistory` fetches whatever
+ * arrived in the gap. */
+export function useWebChat({ history, loadHistory, onSignedOut }: Options) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => history);
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [progress, setProgress] = useState<AgentProgress | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const callbacks = useRef({ loadHistory, onSignedOut });
+  useEffect(() => {
+    callbacks.current = { loadHistory, onSignedOut };
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -47,17 +61,24 @@ export function useWebChat(sessionId: string, history: ChatMessage[] = []) {
       idleTimer.current = null;
     }
 
-    function connect() {
+    function connect(isReconnect = false) {
       const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-      const socket = new WebSocket(
-        `${protocol}://${window.location.host}/channels/web/ws?session_id=${encodeURIComponent(sessionId)}`,
-      );
+      const socket = new WebSocket(`${protocol}://${window.location.host}/channels/web/ws`);
       socketRef.current = socket;
       setStatus("connecting");
       clearIdle();
       setProgress(null);
 
-      socket.onopen = () => setStatus("open");
+      socket.onopen = () => {
+        setStatus("open");
+        if (!isReconnect) return;
+        callbacks.current
+          .loadHistory()
+          .then((latest) => {
+            if (!cancelled) setMessages(latest);
+          })
+          .catch(() => {}); // keep what is on screen
+      };
 
       socket.onmessage = (event) => {
         let frame: Frame;
@@ -78,17 +99,21 @@ export function useWebChat(sessionId: string, history: ChatMessage[] = []) {
         setProgress(null);
         setMessages((prev) => [
           ...prev,
-          { id: crypto.randomUUID(), role: "assistant", text: frame.text },
+          { id: crypto.randomUUID(), role: frame.role ?? "assistant", text: frame.text },
         ]);
       };
 
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         // A socket closed by cleanup (StrictMode remount, session change) can
         // report its close after the new socket has opened - ignore it.
         if (cancelled) return;
+        if (event.code === WS_NOT_SIGNED_IN) {
+          callbacks.current.onSignedOut();
+          return;
+        }
         setStatus("closed");
         setTimeout(() => {
-          if (!cancelled) connect();
+          if (!cancelled) connect(true);
         }, 1500);
       };
     }
@@ -99,7 +124,7 @@ export function useWebChat(sessionId: string, history: ChatMessage[] = []) {
       clearIdle();
       socketRef.current?.close();
     };
-  }, [sessionId]);
+  }, []);
 
   const sendMessage = useCallback((text: string) => {
     const trimmed = text.trim();
@@ -115,7 +140,6 @@ export function useWebChat(sessionId: string, history: ChatMessage[] = []) {
   const sendVoiceNote = useCallback(
     async (blob: Blob) => {
       const form = new FormData();
-      form.append("session_id", sessionId);
       form.append("file", blob, "voice-note.webm");
 
       const response = await fetch("/channels/voice/upload", { method: "POST", body: form });
@@ -128,7 +152,7 @@ export function useWebChat(sessionId: string, history: ChatMessage[] = []) {
         { id: crypto.randomUUID(), role: "customer", text: data.transcript },
       ]);
     },
-    [sessionId],
+    [],
   );
 
   return { messages, status, progress, sendMessage, sendVoiceNote };

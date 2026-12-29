@@ -3,10 +3,9 @@ from sqlalchemy import select
 
 from app.agent.escalation import build_handoff_packet
 from app.agent.state import AgentState
-from app.channels.base import Channel, OutboundMessage
-from app.channels.registry import get_adapter
+from app.core.outbound import queue_message
 from app.core.tickets import transition_ticket
-from app.models import Customer, Escalation, Message, Ticket
+from app.models import Customer, Escalation, Ticket
 
 
 async def escalate_node(state: AgentState, config) -> dict:
@@ -67,25 +66,10 @@ async def escalate_node(state: AgentState, config) -> dict:
             f"I've passed this to our support team, reference {ticket.reference}. "
             "They'll follow up shortly."
         )
-        ack_message = Message(
-            conversation_id=state["conversation_id"], role="assistant", body=ack_text,
-            channel=state["channel"], direction="outbound",
+        await queue_message(
+            session, conversation_id=state["conversation_id"], channel=state["channel"],
+            role="assistant", text=ack_text,
         )
-        session.add(ack_message)
-        await session.flush()
-
-        adapter = get_adapter(Channel(state["channel"]))
-        receipt = await adapter.send(
-            OutboundMessage(
-                channel=adapter.channel,
-                external_thread_id=state["external_thread_id"],
-                text=ack_text,
-            )
-        )
-        ack_message.delivery_status = "sent" if receipt.ok else "failed"
-        if receipt.ok and receipt.detail:
-            ack_message.external_message_id = receipt.detail
-        await session.flush()
 
     decision = interrupt({
         "type": "escalation",

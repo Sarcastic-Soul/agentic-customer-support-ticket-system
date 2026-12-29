@@ -12,13 +12,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.run import resume_agent
-from app.channels.base import Channel, OutboundMessage
-from app.channels.registry import get_adapter
 from app.core.auth import get_current_agent
+from app.core.locks import conversation_lock
+from app.core.outbound import deliver_pending, queue_message
 from app.core.tickets import transition_ticket
 from app.db.session import get_session
 from app.models import (
-    Conversation,
     Customer,
     Escalation,
     HumanAgent,
@@ -211,27 +210,14 @@ async def send_reply(
     if escalation is None:
         raise HTTPException(404, "escalation not found")
     ticket = await _load_ticket(session, escalation.ticket_id)
-    conversation = await session.get(Conversation, ticket.conversation_id)
-
-    reply = Message(
-        conversation_id=ticket.conversation_id, role="human_agent", body=body.text,
-        channel=ticket.channel, direction="outbound",
+    conversation_id = ticket.conversation_id
+    reply = await queue_message(
+        session, conversation_id=conversation_id, channel=ticket.channel,
+        role="human_agent", text=body.text,
     )
-    session.add(reply)
-    await session.flush()
-
-    adapter = get_adapter(Channel(ticket.channel))
-    receipt = await adapter.send(
-        OutboundMessage(
-            channel=adapter.channel, external_thread_id=conversation.external_thread_id,
-            text=body.text,
-        )
-    )
-    reply.delivery_status = "sent" if receipt.ok else "failed"
-    if receipt.ok and receipt.detail:
-        reply.external_message_id = receipt.detail
     await session.commit()
-    return {"sent": True, "delivered": receipt.ok}
+    await deliver_pending(session, conversation_id)
+    return {"sent": True, "delivered": reply.delivery_status == "sent"}
 
 
 @router.post("/escalations/{escalation_id}/return-to-ai")
@@ -244,20 +230,26 @@ async def return_to_ai(
     escalation = await session.get(Escalation, escalation_id)
     if escalation is None:
         raise HTTPException(404, "escalation not found")
-    if escalation.status not in ("claimed", "queued"):
-        raise HTTPException(409, f"escalation is already {escalation.status}")
-
-    escalation.status = "returned_to_ai"
-    escalation.human_note = body.note
     ticket = await _load_ticket(session, escalation.ticket_id)
-    await transition_ticket(session, ticket, "ai_working", actor_type="human")
-    await session.flush()
 
-    final_state = await resume_agent(
-        session, ticket_id=ticket.id,
-        resume_payload={"action": "return_to_ai", "note": body.note},
-        publish_progress=True,
-    )
+    # Same lock as the worker: a message the customer sends while the AI is
+    # picking the ticket back up waits, instead of being skipped as
+    # "a person has this".
+    async with conversation_lock(ticket.conversation_id):
+        await session.refresh(escalation, with_for_update=True)
+        if escalation.status not in ("claimed", "queued"):
+            raise HTTPException(409, f"escalation is already {escalation.status}")
+
+        escalation.status = "returned_to_ai"
+        escalation.human_note = body.note
+        await transition_ticket(session, ticket, "ai_working", actor_type="human")
+        await session.flush()
+
+        final_state = await resume_agent(
+            session, ticket_id=ticket.id,
+            resume_payload={"action": "return_to_ai", "note": body.note},
+            publish_progress=True,
+        )
     return {"resumed": True, "outcome": final_state.get("outcome")}
 
 
@@ -328,26 +320,18 @@ class ApprovalDecision(BaseModel):
     note: str = ""  # sent to the customer on reject
 
 
-async def _notify_customer(session: AsyncSession, ticket: Ticket | None, text: str) -> None:
+async def _save_and_notify(session: AsyncSession, ticket: Ticket | None, text: str) -> None:
+    """Saves the decision, then tells the customer about it - in that order."""
     if ticket is None or ticket.conversation_id is None:
+        await session.commit()
         return
-    conversation = await session.get(Conversation, ticket.conversation_id)
-    message = Message(
-        conversation_id=ticket.conversation_id, role="human_agent", body=text,
-        channel=ticket.channel, direction="outbound",
+    conversation_id = ticket.conversation_id
+    await queue_message(
+        session, conversation_id=conversation_id, channel=ticket.channel,
+        role="human_agent", text=text,
     )
-    session.add(message)
-    await session.flush()
-    adapter = get_adapter(Channel(ticket.channel))
-    receipt = await adapter.send(
-        OutboundMessage(
-            channel=adapter.channel, external_thread_id=conversation.external_thread_id,
-            text=text,
-        )
-    )
-    message.delivery_status = "sent" if receipt.ok else "failed"
-    if receipt.ok and receipt.detail:
-        message.external_message_id = receipt.detail
+    await session.commit()
+    await deliver_pending(session, conversation_id)
 
 
 @router.get("/approvals", response_model=list[ApprovalOut])
@@ -378,7 +362,8 @@ async def list_approvals(session: AsyncSession = Depends(get_session)) -> list[A
 
 
 async def _load_pending_refund(session: AsyncSession, refund_id: int) -> Refund:
-    refund = await session.get(Refund, refund_id)
+    # Locked so two people clicking at once can't both decide it
+    refund = await session.get(Refund, refund_id, with_for_update=True)
     if refund is None:
         raise HTTPException(404, "refund not found")
     if refund.status != "requested":
@@ -403,12 +388,11 @@ async def approve_refund(
             ticket_id=ticket.id, event_type="refund_approved", actor_type="human",
             actor_id=str(agent.id), payload={"refund_id": refund.id, "amount": str(refund.amount)},
         ))
-    await _notify_customer(
+    await _save_and_notify(
         session, ticket,
         f"Good news - your refund of {refund.amount} has been approved. Refunds to the "
         "original payment method take 5-7 business days to show up.",
     )
-    await session.commit()
     return {"approved": True}
 
 
@@ -432,6 +416,5 @@ async def reject_refund(
     text = "We reviewed your refund request and couldn't approve it this time."
     if body.note.strip():
         text += f" {body.note.strip()}"
-    await _notify_customer(session, ticket, text)
-    await session.commit()
+    await _save_and_notify(session, ticket, text)
     return {"rejected": True}

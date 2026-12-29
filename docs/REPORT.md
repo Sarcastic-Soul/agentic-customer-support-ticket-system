@@ -22,8 +22,8 @@ a full case file and can hand it back. How it works:
 | Knowledge | Help-article search by meaning and keyword, then a local reranker. |
 | People | Console with a handoff queue, one-click refund approvals, direct replies, and "return to AI with a note" that resumes the paused agent. |
 | Admin | Ticket list with the AI's step-by-step reasoning, metrics (per agent too), help-article editor, staff login. |
-| Quality | 249 backend tests, 26 browser tests (Playwright), prompt checks (promptfoo), a 55-ticket evaluation harness with ablations. |
-| Tracing | Every run, step and tool call saved in Postgres. Optional self-hosted Langfuse shows every prompt and response. |
+| Quality | 303 backend tests, 30 browser tests (Playwright), a 55-ticket evaluation harness with ablations. |
+| Tracing | Every run, step and tool call saved in Postgres. Optional Langfuse tracing shows every prompt and response. |
 
 ## Results
 

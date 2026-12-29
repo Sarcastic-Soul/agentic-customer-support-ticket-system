@@ -4,7 +4,7 @@ from decimal import Decimal
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.models import Order, Refund, Transaction
+from app.models import Order, OrderItem, Refund, Transaction
 from app.policy.authorize import Decision, authorize_refund
 from app.tools.context import ToolContext
 from app.tools.orders import OrderNumberArgs, get_order_scoped
@@ -216,15 +216,47 @@ async def request_refund(ctx: ToolContext, txn_ref: str, amount: Decimal, reason
 
 
 @register_tool(
-    "generate_invoice", "Get an invoice link for one of the customer's own orders.", OrderNumberArgs
+    "generate_invoice",
+    "Get the invoice for one of the customer's own orders: items, total, payments and refunds.",
+    OrderNumberArgs,
 )
 async def generate_invoice(ctx: ToolContext, order_number: str) -> dict:
+    """The invoice as data for the reply to lay out. There is no PDF and so no
+    link - an address that leads nowhere is worse than none."""
     order = await get_order_scoped(ctx, order_number)
     if order is None:
         return {"error": "order_not_found"}
-    # Stub: no real invoice generation/storage in this prototype. Real
-    # enough to demo the tool-calling path; not a real document.
+
+    items = (
+        await ctx.session.execute(
+            select(OrderItem).where(OrderItem.order_id == order.id).order_by(OrderItem.id)
+        )
+    ).scalars().all()
+    transactions = (
+        await ctx.session.execute(
+            select(Transaction)
+            .where(Transaction.order_id == order.id, Transaction.customer_id == ctx.customer_id)
+            .order_by(Transaction.created_at)
+        )
+    ).scalars().all()
     return {
-        "invoice_url": f"https://support.example.com/invoices/{order.order_number}.pdf",
-        "note": "stub link - invoice generation is not implemented in this prototype",
+        "order_number": order.order_number,
+        "order_date": order.placed_at.date().isoformat(),
+        "order_status": order.status,
+        "currency": order.currency,
+        "items": [
+            {
+                "name": item.name, "qty": item.qty, "unit_price": str(item.unit_price),
+                "line_total": str(item.unit_price * item.qty),
+            }
+            for item in items
+        ],
+        "total": str(order.total_amount),
+        "transactions": [
+            {
+                "txn_ref": txn.txn_ref, "type": txn.type, "method": txn.method,
+                "amount": str(txn.amount), "status": txn.status,
+            }
+            for txn in transactions
+        ],
     }

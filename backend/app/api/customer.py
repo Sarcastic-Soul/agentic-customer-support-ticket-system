@@ -1,21 +1,29 @@
-"""Customer-facing chat login: email only, no password (prototype scope,
-`docs/decisions/0003-prototype-scope.md`). Resolves/creates the same
-(channel="web", external_id=email) identity the web WS and
-`/dev/simulate/web` already use via `resolve_customer`, so the email a
-customer logs in with and the chat session it starts share one customer
-and one conversation thread.
+"""Customer-facing chat API: email login, ticket history, current conversation.
+
+Login resolves/creates the same (channel="web", external_id=email) identity the
+chat WebSocket uses, so the login and the chat share one customer and one
+thread. Who the customer is comes from the signed session cookie on every
+other route - see app/core/customer_auth.py for what that does and doesn't
+prove.
 """
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
+from app.core.customer_auth import (
+    COOKIE_NAME,
+    CustomerSession,
+    get_current_customer,
+    set_session_cookie,
+)
 from app.core.identity import resolve_customer
 from app.db.session import get_session
-from app.models import Conversation, Customer, Message, Ticket
+from app.models import Conversation, Message, Ticket
 
 router = APIRouter(prefix="/api/customer", tags=["customer"])
 
@@ -33,18 +41,26 @@ class LoginRequest(BaseModel):
 
 
 class LoginResponse(BaseModel):
-    customer_id: int
     email: str
     created: bool
 
 
 @router.post("/login", response_model=LoginResponse)
 async def login(
-    body: LoginRequest, session: AsyncSession = Depends(get_session)
+    body: LoginRequest, response: Response, session: AsyncSession = Depends(get_session)
 ) -> LoginResponse:
+    if not settings.is_dev:
+        raise HTTPException(403, "email login without a verification code is only for local use")
     customer, created = await resolve_customer(session, channel="web", external_id=body.email)
+    current = CustomerSession(customer_id=customer.id, email=body.email)
     await session.commit()
-    return LoginResponse(customer_id=customer.id, email=body.email, created=created)
+    set_session_cookie(response, current)
+    return LoginResponse(email=body.email, created=created)
+
+
+@router.post("/logout", status_code=204)
+async def logout(response: Response) -> None:
+    response.delete_cookie(COOKIE_NAME)
 
 
 class CustomerTicketSummary(BaseModel):
@@ -59,23 +75,14 @@ class CustomerTicketSummary(BaseModel):
 
 @router.get("/tickets", response_model=list[CustomerTicketSummary])
 async def list_my_tickets(
-    customer_id: int, session: AsyncSession = Depends(get_session)
+    customer: CustomerSession = Depends(get_current_customer),
+    session: AsyncSession = Depends(get_session),
 ) -> list[CustomerTicketSummary]:
-    """Self-service ticket history for the browser's own logged-in customer.
-
-    `customer_id` here comes straight from this browser's own /login
-    response, not from a privileged source - there is no password, so this
-    is not a security boundary against someone who already knows (or
-    guesses) another customer's id, same tolerance as the rest of this
-    prototype's password-less customer channels.
-    """
-    if await session.get(Customer, customer_id) is None:
-        raise HTTPException(404, "customer not found")
-
+    """The signed-in customer's own tickets."""
     rows = (
         await session.execute(
             select(Ticket)
-            .where(Ticket.customer_id == customer_id)
+            .where(Ticket.customer_id == customer.customer_id)
             .order_by(Ticket.created_at.desc())
         )
     ).scalars().all()
@@ -97,21 +104,19 @@ class CustomerMessage(BaseModel):
 
 @router.get("/messages", response_model=list[CustomerMessage])
 async def get_current_messages(
-    customer_id: int, session: AsyncSession = Depends(get_session)
+    customer: CustomerSession = Depends(get_current_customer),
+    session: AsyncSession = Depends(get_session),
 ) -> list[CustomerMessage]:
     """History of this customer's current (not-closed) web conversation, so
     the chat widget can restore it after a page refresh or reconnect instead
     of starting blank - the WS itself only forwards new replies going
     forward (app/ingress/web.py), it never replays history.
     """
-    if await session.get(Customer, customer_id) is None:
-        raise HTTPException(404, "customer not found")
-
     conversation = (
         await session.execute(
             select(Conversation)
             .where(
-                Conversation.customer_id == customer_id,
+                Conversation.customer_id == customer.customer_id,
                 Conversation.channel == "web",
                 Conversation.status != "closed",
             )

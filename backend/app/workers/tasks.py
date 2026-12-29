@@ -12,12 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.agent.run import run_agent
-from app.channels.base import Channel, OutboundMessage
-from app.channels.registry import get_adapter
+from app.core.locks import conversation_lock
+from app.core.outbound import deliver_pending, queue_message
 from app.core.tickets import ALLOWED_TRANSITIONS, transition_ticket
 from app.db.session import async_session_factory
 from app.logging import get_logger
-from app.models import Conversation, Escalation, Message, Ticket
+from app.models import AgentRun, Conversation, Escalation, Message, Ticket
 
 logger = get_logger(__name__)
 
@@ -92,25 +92,26 @@ async def _escalate_on_failure(
         f"I'm having trouble processing your message right now. I've flagged "
         f"this for a specialist, reference {ticket.reference}. They'll follow up shortly."
     )
-    ack_message = Message(
-        conversation_id=conversation.id, role="assistant", body=ack_text,
-        channel=message.channel, direction="outbound",
+    await queue_message(
+        session, conversation_id=conversation.id, channel=message.channel,
+        role="assistant", text=ack_text,
     )
-    session.add(ack_message)
-    await session.flush()
 
-    adapter = get_adapter(Channel(message.channel))
-    receipt = await adapter.send(
-        OutboundMessage(
-            channel=adapter.channel,
-            external_thread_id=conversation.external_thread_id,
-            text=ack_text,
+
+async def _already_answered(session: AsyncSession, message_id: int) -> bool:
+    """True if an earlier attempt at this job finished and was saved. A run
+    writes everything in one commit, so a crash halfway leaves no row."""
+    return (
+        await session.execute(
+            select(AgentRun.id)
+            .where(
+                AgentRun.message_id == message_id,
+                AgentRun.outcome.is_not(None),
+                AgentRun.outcome != "failed",
+            )
+            .limit(1)
         )
-    )
-    ack_message.delivery_status = "sent" if receipt.ok else "failed"
-    if receipt.ok and receipt.detail:
-        ack_message.external_message_id = receipt.detail
-    await session.flush()
+    ).scalar_one_or_none() is not None
 
 
 async def handle_message(
@@ -124,87 +125,107 @@ async def handle_message(
     a test's savepoint-joined session).
     """
     owns_session = session is None
-    session_ctx: AbstractAsyncContextManager[AsyncSession] = (
-        async_session_factory() if owns_session else nullcontext(session)
-    )
-    async with session_ctx as session:
-        result = await session.execute(
+
+    def open_session() -> AbstractAsyncContextManager[AsyncSession]:
+        return async_session_factory() if owns_session else nullcontext(session)
+
+    # A session of its own, closed before the wait below, so a queued-up job
+    # doesn't sit on a database connection.
+    async with open_session() as lookup:
+        conversation_id = (
+            await lookup.execute(select(Message.conversation_id).where(Message.id == message_id))
+        ).scalar_one_or_none()
+    if conversation_id is None:
+        logger.warning("handle_message_missing", message_id=message_id)
+        return
+
+    async with conversation_lock(conversation_id), open_session() as run_session:
+        await _handle_locked(run_session, message_id, owns_session=owns_session)
+
+
+async def _handle_locked(session: AsyncSession, message_id: int, *, owns_session: bool) -> None:
+    message = (
+        await session.execute(
             select(Message)
             .options(selectinload(Message.conversation))
             .where(Message.id == message_id)
         )
-        message = result.scalar_one_or_none()
-        if message is None:
-            logger.warning("handle_message_missing", message_id=message_id)
-            return
+    ).scalar_one()
+    conversation = message.conversation
 
-        conversation = message.conversation
+    ticket_result = await session.execute(
+        select(Ticket)
+        .where(Ticket.conversation_id == conversation.id)
+        .order_by(Ticket.created_at.desc())
+        .limit(1)
+    )
+    ticket = ticket_result.scalar_one_or_none()
+    if ticket is None:
+        logger.warning("handle_message_no_ticket", message_id=message_id)
+        return
 
-        ticket_result = await session.execute(
-            select(Ticket)
-            .where(Ticket.conversation_id == conversation.id)
-            .order_by(Ticket.created_at.desc())
-            .limit(1)
-        )
-        ticket = ticket_result.scalar_one_or_none()
-        if ticket is None:
-            logger.warning("handle_message_no_ticket", message_id=message_id)
-            return
+    if await _already_answered(session, message_id):
+        # arq re-runs a job whose worker died. Send what was saved, don't
+        # answer (or cancel, or refund) twice.
+        logger.info("handle_message_already_answered", message_id=message_id)
+        await deliver_pending(session, conversation.id, owns_session=owns_session)
+        return
 
-        if ticket.status in ("escalated", "human_working"):
-            # A human owns this ticket - the message is already persisted
-            # (the console shows it live), but the graph's checkpoint for
-            # this thread is either mid-run or paused at an interrupt.
-            # Invoking it again here with a fresh input isn't the resume
-            # protocol (Command(resume=...) is, via app.agent.run.resume_agent
-            # from the console) and would be undefined behaviour on an
-            # interrupted thread. The AI stays quiet until the human acts.
-            logger.info(
-                "handle_message_skipped_human_owned",
-                message_id=message_id, ticket_id=ticket.id, status=ticket.status,
-            )
-            return
-
-        try:
-            final_state = await run_agent(
-                session,
-                ticket_id=ticket.id,
-                conversation_id=conversation.id,
-                customer_id=conversation.customer_id,
-                channel=message.channel,
-                external_thread_id=conversation.external_thread_id,
-                message_id=message.id,
-                latest_message=message.body_redacted or message.body,
-                owns_session=owns_session,
-                publish_progress=True,
-            )
-        except Exception as exc:  # noqa: BLE001 - the customer must hear *something*, whatever broke
-            logger.exception("handle_message_failed", message_id=message_id, ticket_id=ticket.id)
-            # run_agent already committed/flushed its own "outcome=failed"
-            # AgentRun row before re-raising - this session is clean to reuse.
-            await _escalate_on_failure(
-                session, ticket=ticket, conversation=conversation, message=message, error=str(exc)
-            )
-            if owns_session:
-                await session.commit()
-            else:
-                await session.flush()
-            return
-
-        # final_state["outcome"] is set by answer_node ("answered") before
-        # verify_node ever runs, and is never updated if verify then routes
-        # to escalate_node instead of respond_node - the graph pauses at
-        # interrupt() with that stale value still in state. The ticket's own
-        # (freshly committed) status is what actually happened.
-        await session.refresh(ticket)
-        actual_outcome = (
-            "escalated" if ticket.status in ("escalated", "human_working")
-            else final_state["outcome"]
-        )
+    if ticket.status in ("escalated", "human_working"):
+        # A human owns this ticket - the message is already persisted
+        # (the console shows it live), but the graph's checkpoint for
+        # this thread is either mid-run or paused at an interrupt.
+        # Invoking it again here with a fresh input isn't the resume
+        # protocol (Command(resume=...) is, via app.agent.run.resume_agent
+        # from the console) and would be undefined behaviour on an
+        # interrupted thread. The AI stays quiet until the human acts.
         logger.info(
-            "handle_message_done",
-            message_id=message_id,
-            ticket_id=ticket.id,
-            intent=final_state["intent"],
-            outcome=actual_outcome,
+            "handle_message_skipped_human_owned",
+            message_id=message_id, ticket_id=ticket.id, status=ticket.status,
         )
+        return
+
+    try:
+        final_state = await run_agent(
+            session,
+            ticket_id=ticket.id,
+            conversation_id=conversation.id,
+            customer_id=conversation.customer_id,
+            channel=message.channel,
+            external_thread_id=conversation.external_thread_id,
+            message_id=message.id,
+            latest_message=message.body_redacted or message.body,
+            owns_session=owns_session,
+            publish_progress=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - the customer must hear *something*, whatever broke
+        logger.exception("handle_message_failed", message_id=message_id, ticket_id=ticket.id)
+        # run_agent already committed/flushed its own "outcome=failed"
+        # AgentRun row before re-raising - this session is clean to reuse.
+        await _escalate_on_failure(
+            session, ticket=ticket, conversation=conversation, message=message, error=str(exc)
+        )
+        if owns_session:
+            await session.commit()
+        else:
+            await session.flush()
+        await deliver_pending(session, conversation.id, owns_session=owns_session)
+        return
+
+    # final_state["outcome"] is set by answer_node ("answered") before
+    # verify_node ever runs, and is never updated if verify then routes
+    # to escalate_node instead of respond_node - the graph pauses at
+    # interrupt() with that stale value still in state. The ticket's own
+    # (freshly committed) status is what actually happened.
+    await session.refresh(ticket)
+    actual_outcome = (
+        "escalated" if ticket.status in ("escalated", "human_working")
+        else final_state["outcome"]
+    )
+    logger.info(
+        "handle_message_done",
+        message_id=message_id,
+        ticket_id=ticket.id,
+        intent=final_state["intent"],
+        outcome=actual_outcome,
+    )

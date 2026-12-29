@@ -50,6 +50,7 @@ class OutboundMessage(BaseModel):
     channel: Channel
     external_thread_id: str
     text: str
+    role: str = "assistant"  # assistant | human_agent - web chat labels the two differently
 
 
 class DeliveryReceipt(BaseModel):

@@ -5,31 +5,29 @@ from langchain_core.runnables import RunnableConfig
 from sqlalchemy import select
 
 from app.agent.state import AgentState
-from app.channels.base import Channel, OutboundMessage, format_for_style
+from app.channels.base import Channel, format_for_style
 from app.channels.registry import get_adapter
+from app.core.outbound import queue_message
 from app.core.tickets import transition_ticket
 from app.llm.pricing import estimate_cost_usd
-from app.models import AgentRun, AgentStep, Message, Ticket
+from app.models import AgentRun, AgentStep, Ticket
 
 
 async def respond_node(state: AgentState, config: RunnableConfig) -> dict:
-    """Persists the reply, advances the ticket, finalizes the agent_runs row,
-    and sends the reply through the channel adapter. The last node in the
-    graph - everything after this is I/O, not reasoning.
+    """Queues the reply, advances the ticket and finalizes the agent_runs
+    row. The last node in the graph.
     """
     session = config["configurable"]["session"]
 
     adapter = get_adapter(Channel(state["channel"]))
     text = format_for_style(state["draft"], adapter.style())
 
-    reply = Message(
-        conversation_id=state["conversation_id"],
-        role="assistant",
-        body=text,
-        channel=state["channel"],
-        direction="outbound",
+    # Only queued here. The caller (app/agent/run.py) commits and then sends,
+    # so a customer is never told about something that was not saved.
+    await queue_message(
+        session, conversation_id=state["conversation_id"], channel=state["channel"],
+        role="assistant", text=text,
     )
-    session.add(reply)
 
     ticket = await session.get(Ticket, state["ticket_id"])
     if ticket is not None:
@@ -62,23 +60,5 @@ async def respond_node(state: AgentState, config: RunnableConfig) -> dict:
         )
         run.latency_ms = sum(s.latency_ms or 0 for s in steps)
 
-    # Commit is the caller's call (app/agent/run.py), not this node's - same
-    # reasoning as app/workers/tasks.py: a session injected by the test
-    # fixture (savepoint-joined, for rollback-based isolation) trips a
-    # SQLAlchemy async/greenlet edge case on commit(). flush() here is
-    # enough for the adapter.send() below, which doesn't read from the DB.
     await session.flush()
-
-    receipt = await adapter.send(
-        OutboundMessage(
-            channel=adapter.channel,
-            external_thread_id=state["external_thread_id"],
-            text=text,
-        )
-    )
-    reply.delivery_status = "sent" if receipt.ok else "failed"
-    if receipt.ok and receipt.detail:
-        reply.external_message_id = receipt.detail
-    await session.flush()
-
     return {}

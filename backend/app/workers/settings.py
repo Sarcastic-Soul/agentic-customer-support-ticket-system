@@ -3,6 +3,7 @@
 from arq import cron
 
 from app.agent.checkpoint import close_checkpointer, get_checkpointer
+from app.core.outbound import deliver_stale_job
 from app.workers.email_poll import poll_inbox_job
 from app.workers.queue import _redis_settings
 from app.workers.tasks import handle_message
@@ -27,7 +28,8 @@ class WorkerSettings:
     # Every 30s (:00 and :30) - fresh enough for email. poll_inbox_job itself
     # no-ops immediately if EMAIL_ENABLED is false, so running this cron
     # unconditionally costs nothing when email isn't configured.
-    cron_jobs = [cron(poll_inbox_job, second={0, 30})]
+    # deliver_stale_job sends replies a crash left saved but unsent.
+    cron_jobs = [cron(poll_inbox_job, second={0, 30}), cron(deliver_stale_job, second=15)]
     redis_settings = _redis_settings()
     max_jobs = 10
     # arq's default (300s) isn't enough headroom on a degraded free-tier day:

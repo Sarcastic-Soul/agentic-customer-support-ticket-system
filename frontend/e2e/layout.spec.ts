@@ -10,7 +10,7 @@ test.describe("no horizontal scroll on a phone", () => {
     test(path, async ({ page }) => {
       await signIn(page);
       await page.addInitScript(() => {
-        localStorage.setItem("support-chat-customer", JSON.stringify({ email: "meera@example.com", customerId: 3 }));
+        localStorage.setItem("support-chat-customer", JSON.stringify({ email: "meera@example.com" }));
       });
       await mockApi(page);
       await page.routeWebSocket(/\/channels\/web\/ws/, () => {});

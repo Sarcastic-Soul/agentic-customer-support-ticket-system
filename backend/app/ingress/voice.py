@@ -7,11 +7,12 @@ hand-off every other channel uses.
 
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels.voice import VoiceAdapter
 from app.config import settings
+from app.core.customer_auth import CustomerSession, get_current_customer
 from app.db.session import get_session
 from app.ingress.pipeline import ingest_message
 from app.logging import get_logger
@@ -25,8 +26,8 @@ logger = get_logger(__name__)
 
 @router.post("/upload")
 async def voice_upload(
-    session_id: str = Form(...),
     file: UploadFile = File(...),
+    customer: CustomerSession = Depends(get_current_customer),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     if not settings.voice_enabled:
@@ -38,14 +39,16 @@ async def voice_upload(
     try:
         inbound = await adapter.parse(
             {
-                "session_id": session_id,
+                "session_id": customer.email,
                 "audio_bytes": audio_bytes,
                 "content_type": file.content_type or "audio/webm",
                 "external_message_id": str(uuid.uuid4()),
             }
         )
     except TranscriptionError as exc:
-        logger.warning("voice_transcription_failed", session_id=session_id, error=str(exc))
+        logger.warning(
+            "voice_transcription_failed", customer_id=customer.customer_id, error=str(exc)
+        )
         raise HTTPException(502, "could not transcribe voice note - please try again") from exc
 
     # Ingested as channel "web", not "voice": the note comes from the web chat

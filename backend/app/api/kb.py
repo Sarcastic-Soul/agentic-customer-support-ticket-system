@@ -10,12 +10,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.auth import get_current_agent
 from app.db.session import get_session
 from app.models import KBChunk, KBDocument
 from app.rag.embed import embed_query
 from app.rag.search import dense_hits, hybrid_search, sparse_hits
 
-router = APIRouter(prefix="/api/kb", tags=["kb"])
+router = APIRouter(prefix="/api/kb", tags=["kb"], dependencies=[Depends(get_current_agent)])
 
 
 class SearchRequest(BaseModel):

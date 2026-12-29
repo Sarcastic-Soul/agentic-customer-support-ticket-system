@@ -95,6 +95,7 @@ async def test_voice_upload_joins_the_web_chat_customer_and_conversation(session
     and conversation as typed messages from that browser session."""
     import uuid
 
+    from app.core.customer_auth import CustomerSession
     from app.ingress.pipeline import ingest_message
     from app.ingress.voice import voice_upload
 
@@ -119,7 +120,8 @@ async def test_voice_upload_joins_the_web_chat_customer_and_conversation(session
         async def read(self):
             return b"audio"
 
-    result = await voice_upload(session_id=sess_id, file=FakeUpload(), session=session)
+    customer = CustomerSession(customer_id=typed.conversation.customer_id, email=sess_id)
+    result = await voice_upload(file=FakeUpload(), customer=customer, session=session)
     assert result == {"transcript": "and where is my refund"}
 
     from sqlalchemy import select

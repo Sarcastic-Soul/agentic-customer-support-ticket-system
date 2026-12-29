@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import { useVoiceRecorder } from "../../hooks/useVoiceRecorder";
 import { type AgentProgress, type ChatMessage, useWebChat } from "../../hooks/useWebChat";
 import { cx } from "../../lib/cx";
-import { fetchCurrentMessages, type CustomerSession } from "../../lib/customer";
+import { fetchCurrentMessages, SignedOutError, type CustomerSession } from "../../lib/customer";
 import { Markdown } from "./Markdown";
 import { TicketList } from "./TicketList";
 
@@ -26,25 +26,33 @@ const STATUS_LABEL: Record<string, string> = {
 
 const SPRING = { type: "spring", bounce: 0, duration: 0.3 } as const;
 
+async function loadHistory(): Promise<ChatMessage[]> {
+  const messages = await fetchCurrentMessages();
+  return messages.map((m) => ({ id: String(m.id), role: m.role, text: m.text }));
+}
+
 /** Loads the customer's open conversation over REST first, then hands it
  * to the live WebSocket view so a refresh doesn't start a blank chat. */
-export function ChatWindow({ customer, onSwitchUser }: { customer: CustomerSession; onSwitchUser: () => void }) {
+export function ChatWindow({ customer, onSignedOut }: { customer: CustomerSession; onSignedOut: () => void }) {
   const [history, setHistory] = useState<ChatMessage[] | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    fetchCurrentMessages(customer.customerId)
-      .then((data) => {
-        if (cancelled) return;
-        setHistory(data.map((m) => ({ id: String(m.id), role: m.role, text: m.text })));
+    loadHistory()
+      .then((messages) => {
+        if (!cancelled) setHistory(messages);
       })
-      .catch(() => {
-        if (!cancelled) setHistory([]);
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof SignedOutError) onSignedOut();
+        else setHistory([]);
       });
     return () => {
       cancelled = true;
     };
-  }, [customer.customerId]);
+    // Loaded once per customer - ChatPage remounts this on a new login.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (history === null) {
     return (
@@ -54,19 +62,19 @@ export function ChatWindow({ customer, onSwitchUser }: { customer: CustomerSessi
     );
   }
 
-  return <ConnectedChat customer={customer} onSwitchUser={onSwitchUser} history={history} />;
+  return <ConnectedChat customer={customer} onSignedOut={onSignedOut} history={history} />;
 }
 
 function ConnectedChat({
   customer,
-  onSwitchUser,
+  onSignedOut,
   history,
 }: {
   customer: CustomerSession;
-  onSwitchUser: () => void;
+  onSignedOut: () => void;
   history: ChatMessage[];
 }) {
-  const { messages, status, progress, sendMessage, sendVoiceNote } = useWebChat(customer.email, history);
+  const { messages, status, progress, sendMessage, sendVoiceNote } = useWebChat({ history, loadHistory, onSignedOut });
   const [draft, setDraft] = useState("");
   const [showTickets, setShowTickets] = useState(false);
   const recorder = useVoiceRecorder(sendVoiceNote);
@@ -98,11 +106,11 @@ function ConnectedChat({
           <p className="mt-0.5 truncate text-xs text-ink-3">{customer.email}</p>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <TicketList customerId={customer.customerId} />
+          <TicketList />
         </div>
         <button
           type="button"
-          onClick={onSwitchUser}
+          onClick={onSignedOut}
           className="flex items-center gap-2 border-t border-rule px-4 py-3 text-sm text-ink-3 transition-colors hover:bg-paper hover:text-ink"
         >
           <UserSwitchIcon size={16} aria-hidden />
@@ -134,7 +142,7 @@ function ConnectedChat({
             </button>
             <button
               type="button"
-              onClick={onSwitchUser}
+              onClick={onSignedOut}
               aria-label="Not you? Switch account"
               className="inline-flex size-9 items-center justify-center rounded-md text-ink-3 hover:bg-sunk hover:text-ink"
             >
@@ -153,7 +161,7 @@ function ConnectedChat({
               className="overflow-hidden border-b border-rule bg-surface md:hidden"
             >
               <div className="max-h-64 overflow-y-auto">
-                <TicketList customerId={customer.customerId} />
+                <TicketList />
               </div>
             </motion.div>
           )}

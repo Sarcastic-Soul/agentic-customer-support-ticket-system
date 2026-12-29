@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { mockApi } from "./mocks";
+import { json, mockApi } from "./mocks";
 
 test("chat shows agent progress, then the reply", async ({ page }) => {
   await page.addInitScript(() => {
-    localStorage.setItem("support-chat-customer", JSON.stringify({ email: "meera@example.com", customerId: 3 }));
+    localStorage.setItem("support-chat-customer", JSON.stringify({ email: "meera@example.com" }));
   });
   await mockApi(page);
 
@@ -37,7 +37,7 @@ test("chat shows agent progress, then the reply", async ({ page }) => {
 
 test("legacy frames with no type still count as replies", async ({ page }) => {
   await page.addInitScript(() => {
-    localStorage.setItem("support-chat-customer", JSON.stringify({ email: "meera@example.com", customerId: 3 }));
+    localStorage.setItem("support-chat-customer", JSON.stringify({ email: "meera@example.com" }));
   });
   await mockApi(page);
   await page.routeWebSocket(/\/channels\/web\/ws/, (ws) => {
@@ -51,4 +51,41 @@ test("legacy frames with no type still count as replies", async ({ page }) => {
 
   await expect(page.getByText("Old-style reply.")).toBeVisible();
   await expect(page.getByTestId("agent-progress")).toHaveCount(0);
+});
+
+test("a person's reply is labelled as a person, and a dropped connection catches up", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("support-chat-customer", JSON.stringify({ email: "meera@example.com" }));
+  });
+  let saved: unknown[] = [];
+  await mockApi(page, { "/api/customer/messages": (route) => json(route, saved) });
+  let ws: import("@playwright/test").WebSocketRoute | undefined;
+  await page.routeWebSocket(/\/channels\/web\/ws/, (route) => {
+    ws = route;
+  });
+
+  await page.goto("/chat");
+  await expect(page.getByText("Online")).toBeVisible();
+  ws!.send(JSON.stringify({ type: "reply", role: "human_agent", text: "Priya here, I'm looking into it." }));
+  await expect(page.getByText("Priya here, I'm looking into it.")).toBeVisible();
+
+  saved = [
+    { id: 1, role: "human_agent", text: "Priya here, I'm looking into it.", created_at: "2026-10-01T10:00:00Z" },
+    { id: 2, role: "human_agent", text: "All sorted while you were offline.", created_at: "2026-10-01T10:01:00Z" },
+  ];
+  await ws!.close();
+  await expect(page.getByText("All sorted while you were offline.")).toBeVisible();
+  await expect(page.getByText("Priya here, I'm looking into it.")).toHaveCount(1);
+});
+
+test("an expired session goes back to the login form", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("support-chat-customer", JSON.stringify({ email: "meera@example.com" }));
+  });
+  await mockApi(page, {
+    "/api/customer/messages": (route) => json(route, { detail: "not signed in" }, 401),
+    "/api/customer/logout": (route) => route.fulfill({ status: 204 }),
+  });
+  await page.goto("/chat");
+  await expect(page.getByLabel("Email")).toBeVisible();
 });

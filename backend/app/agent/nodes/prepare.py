@@ -1,8 +1,8 @@
 from langchain_core.runnables import RunnableConfig
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.agent.state import AgentState
-from app.models import Message, Ticket
+from app.models import AgentRun, Message, Ticket
 
 HISTORY_LIMIT = 10
 
@@ -15,16 +15,20 @@ async def prepare_node(state: AgentState, config: RunnableConfig) -> dict:
     """
     session = config["configurable"]["session"]
 
+    # The message being answered is already in `latest_message`. It is not
+    # always the newest one: if the customer sent more while an earlier run was
+    # going, those get their own runs and must not leak into this one.
+    run = await session.get(AgentRun, state["run_id"])
+    query = select(Message).where(Message.conversation_id == state["conversation_id"])
+    if run is not None and run.message_id is not None:
+        query = query.where(
+            Message.id != run.message_id,
+            or_(Message.role != "customer", Message.id < run.message_id),
+        )
     result = await session.execute(
-        select(Message)
-        .where(Message.conversation_id == state["conversation_id"])
-        .order_by(Message.created_at.desc())
-        .limit(HISTORY_LIMIT + 1)
+        query.order_by(Message.created_at.desc(), Message.id.desc()).limit(HISTORY_LIMIT)
     )
-    messages = list(reversed(result.scalars().all()))
-    # the most recent message is the one triggering this run (already in
-    # `latest_message`) - exclude it from history so it isn't duplicated.
-    prior = messages[:-1] if messages else []
+    prior = list(reversed(result.scalars().all()))
 
     # body_redacted is only ever set on customer messages (see
     # app/ingress/pipeline.py) - assistant messages fall back to body since

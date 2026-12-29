@@ -25,13 +25,13 @@ function CustomerStatus({ status }: { status: string }) {
 
 /** The signed-in customer's past tickets. Plain fetch, same as before the
  * restyle - the customer side has no react-query client of its own. */
-export function TicketList({ customerId }: { customerId: number }) {
+export function TicketList() {
   const [tickets, setTickets] = useState<CustomerTicket[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    fetchMyTickets(customerId)
+    fetchMyTickets()
       .then((data) => {
         if (!cancelled) setTickets(data);
       })
@@ -41,7 +41,7 @@ export function TicketList({ customerId }: { customerId: number }) {
     return () => {
       cancelled = true;
     };
-  }, [customerId]);
+  }, []);
 
   if (error) return <p className="px-4 py-3 text-sm text-accent-strong">{error}</p>;
   if (tickets === null) return <p className="px-4 py-3 text-sm text-ink-3">Loading your tickets…</p>;

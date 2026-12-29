@@ -9,11 +9,12 @@ different process) back onto this connection.
 import asyncio
 import json
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Cookie, WebSocket, WebSocketDisconnect
 from redis.asyncio import Redis
 
 from app.channels.web import WebAdapter, ws_channel_name
 from app.config import settings
+from app.core.customer_auth import COOKIE_NAME, load_customer_session
 from app.db.session import async_session_factory
 from app.ingress.pipeline import ingest_message
 from app.logging import get_logger
@@ -22,10 +23,23 @@ from app.workers.queue import enqueue_handle_message
 router = APIRouter(prefix="/channels/web", tags=["channels"])
 logger = get_logger(__name__)
 
+WS_NOT_SIGNED_IN = 4401  # the chat page shows the login form on this code
+
 
 @router.websocket("/ws")
-async def web_chat_ws(websocket: WebSocket, session_id: str) -> None:
+async def web_chat_ws(
+    websocket: WebSocket, token: str | None = Cookie(default=None, alias=COOKIE_NAME)
+) -> None:
+    # Accepted before the check: a browser can't read the reason for a refused
+    # handshake, only the code of a socket that opened and then closed.
     await websocket.accept()
+    async with async_session_factory() as session:
+        customer = await load_customer_session(session, token)
+    if customer is None:
+        await websocket.close(WS_NOT_SIGNED_IN, "not signed in")
+        return
+    session_id = customer.email
+
     redis = Redis.from_url(settings.redis_url)
     pubsub = redis.pubsub()
     await pubsub.subscribe(ws_channel_name(session_id))

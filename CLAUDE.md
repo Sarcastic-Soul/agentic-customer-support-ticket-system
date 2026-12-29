@@ -37,9 +37,8 @@ decisions before "fixing" something that looks odd.
   run trace ("why did the AI do that"), approvals, metrics, KB editor, login.
 - **Eval:** `eval/run_eval.py` over 72 cases in `eval/dataset/tickets.jsonl`
   (outcome, tool, groundedness, LLM judge, ablations, confidence sweep);
-  promptfoo regression for the classify and verify prompts; optional Langfuse
-  tracing; Redis LLM response cache for reruns.
-- **Tests:** ~250 backend pytest tests plus Playwright e2e with a mocked API.
+  optional Langfuse tracing; Redis LLM response cache for reruns.
+- **Tests:** ~300 backend pytest tests plus Playwright e2e with a mocked API.
 
 ## Scope: prototype tolerance, not prototype infrastructure
 
@@ -84,8 +83,9 @@ Short list. Everything else is negotiable; these are not, because each one eithe
 1. **`UNIQUE (channel, external_message_id)` on `messages`.** Twilio retries
    webhooks and IMAP re-delivers. Without it one customer gets answered three
    times, live, in front of an audience.
-2. **`customer_id` comes from trusted state, never from model output.** Tools read
-   it from `ToolContext`. This is what makes prompt injection ("show me order
+2. **`customer_id` comes from trusted state, never from model output or the
+   browser.** Tools read it from `ToolContext`; web routes read it from the signed
+   session cookie (`core/customer_auth.py`). This is what makes prompt injection ("show me order
    ORD-99999") harmless.
 3. **`policy/authorize()` runs in code, inside the tool wrapper.** The model can
    request a refund; it cannot approve one above the ceiling. Never move this
@@ -104,6 +104,10 @@ Short list. Everything else is negotiable; these are not, because each one eithe
 9. **`agent_runs`, `agent_steps` and `tool_calls` are written for every run.**
    They power the "why did the AI do that" screen and half the eval metrics.
    Highest value per line in the codebase.
+10. **Save before send.** Nodes and routes call `core/outbound.queue_message()`;
+    whoever commits then calls `deliver_pending()`. Never call `adapter.send()`
+    anywhere else. One run per conversation, through `core/locks.py`
+    (`docs/decisions/0011-sessions-and-delivery.md`).
 
 ## Architecture in one paragraph
 
@@ -137,10 +141,8 @@ make test      # backend pytest
 make lint      # ruff check app
 make docker-up # = docker compose up -d --build: whole stack, seeds on first boot
 make eval      # python eval/run_eval.py (LLM cache on; --no-cache for latency)
-make overnight # scripts/overnight_eval.sh: our cases, Bitext, tau2-bench, no-verify ablation
-make promptfoo # prompt regression: classify + verify prompts (eval/promptfoo/)
+make overnight # scripts/overnight_eval.sh: our cases, tau2-bench, no-verify ablation
 make e2e       # Playwright browser tests, API mocked (frontend/e2e/)
-make langfuse  # optional self-hosted tracing UI on :3001
 ```
 
 `LLM_PROVIDER=stub` runs the whole pipeline offline with a deterministic fake
@@ -187,7 +189,8 @@ backend/
     channels/                 adapters, no LLM: base, web, whatsapp, email, email_parsing,
                               voice, registry
     ingress/                  raw_events -> dedupe -> identity -> PII -> enqueue (pipeline.py)
-    core/                     tickets (state machine), identity, conversation, pii, auth
+    core/                     tickets (state machine), identity, conversation, pii, auth (staff),
+                              customer_auth (signed cookie), outbound (save, then send), locks
     policy/                   authorize() (ceilings), conflicts.py (reconcile rules),
                               triggers.py (regex hard routes, e.g. legal/fraud)
     tools/                    order/logistics/transaction tools; context.py = ToolContext;
@@ -202,7 +205,6 @@ backend/
                               bootstrap.py (Docker first boot: seed + ingest if DB empty)
     voice/stt.py              Groq Whisper transcription
     workers/                  arq settings (jobs + email cron), tasks, queue, email_poll
-    hil/, schemas/            empty placeholders
   alembic/                    migrations
   tests/                      flat, one file per area (test_authorize.py, test_ingress.py, ...)
 frontend/
@@ -214,14 +216,11 @@ frontend/
   e2e/                        Playwright specs with mocked API (mocks.ts)
 eval/
   run_eval.py                 harness; dataset/tickets.jsonl (72 cases); reports/ (JSON output)
-  public/                     Bitext public dataset adapter + runner (run_bitext.py)
   tau2/                       tau2-bench retail runner (own DB support_tau2)
-  promptfoo/                  classify + verify prompt regression
 scripts/demo_scenario.py      automated half of the escalation demo
 docs/                         REPORT, agent-orchestration, architecture-overview, decisions/
 docker-compose.yml            whole stack: postgres, redis, pgweb, setup (one-shot), api, worker,
                               frontend (nginx); .env optional, stub model without it
-docker-compose.langfuse.yml   optional Langfuse on :3001
 ```
 
 ## Stack facts that bite

@@ -205,3 +205,27 @@ async def test_execute_tool_coerces_string_amount_from_llm_tool_call(session):
 
     assert result["pending_approval"] is True
     assert "exceeds" in result["reason"]
+
+
+async def test_invoice_has_the_real_order_figures_and_no_link(session):
+    from app.models import OrderItem
+    from app.tools.transactions import generate_invoice
+
+    order = (
+        await session.execute(select(Order).where(Order.order_number == "ORD-10000"))
+    ).scalar_one()
+    items = (
+        await session.execute(select(OrderItem).where(OrderItem.order_id == order.id))
+    ).scalars().all()
+
+    owner = ToolContext(session=session, customer_id=order.customer_id, ticket_id=1, run_id=1)
+    invoice = await generate_invoice(owner, "ORD-10000")
+    assert invoice["total"] == str(order.total_amount)
+    assert [i["name"] for i in invoice["items"]] == [i.name for i in items]
+    assert invoice["transactions"]
+    assert "http" not in str(invoice)
+
+    stranger = ToolContext(
+        session=session, customer_id=order.customer_id + 1, ticket_id=1, run_id=1
+    )
+    assert await generate_invoice(stranger, "ORD-10000") == {"error": "order_not_found"}

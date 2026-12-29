@@ -50,4 +50,4 @@ async def test_reply_frame_is_typed():
         OutboundMessage(channel="web", external_thread_id="sess-1", text="hi")
     )
     _, payload = redis.publish.call_args.args
-    assert json.loads(payload) == {"type": "reply", "text": "hi"}
+    assert json.loads(payload) == {"type": "reply", "role": "assistant", "text": "hi"}

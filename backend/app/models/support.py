@@ -80,7 +80,8 @@ class Message(Base):
     direction: Mapped[str]  # inbound | outbound
     external_message_id: Mapped[str | None]
     attachments: Mapped[list] = mapped_column(JSONB, default=list)
-    delivery_status: Mapped[str | None]  # queued | sent | delivered | failed
+    # pending (saved, not sent yet) | sent | failed | Twilio's own values
+    delivery_status: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now(), index=True)
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")

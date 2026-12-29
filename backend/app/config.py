@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from dotenv import load_dotenv
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # .env lives at the repo root (one .env for docker compose and the backend
@@ -15,13 +16,15 @@ _REPO_ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
 # once; load_dotenv never overrides a variable the shell already set.
 load_dotenv(_REPO_ROOT_ENV)
 
+DEFAULT_SECRET_KEY = "change-me"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=_REPO_ROOT_ENV, extra="ignore")
 
     env: str = "dev"
     log_level: str = "INFO"
-    secret_key: str = "change-me"
+    secret_key: str = DEFAULT_SECRET_KEY
     public_base_url: str = "http://localhost:8000"
 
     # database
@@ -135,6 +138,17 @@ class Settings(BaseSettings):
     # this per run to knock out one piece of the pipeline at a time.
     # no_rag | no_verify | dense_only | all_tools | single_agent | no_rerank
     eval_ablation: str | None = None
+
+    @property
+    def is_dev(self) -> bool:
+        return self.env == "dev"
+
+    @model_validator(mode="after")
+    def _require_a_real_secret(self) -> "Settings":
+        # Anyone can read the default in this repo and sign their own tokens
+        if not self.is_dev and self.secret_key in ("", DEFAULT_SECRET_KEY):
+            raise ValueError("SECRET_KEY must be set to a private value when ENV is not dev")
+        return self
 
 
 settings = Settings()

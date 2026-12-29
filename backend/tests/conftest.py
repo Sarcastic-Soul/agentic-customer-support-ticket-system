@@ -46,7 +46,10 @@ async def session():
     """
     async with engine.connect() as conn:
         trans = await conn.begin()
-        session = AsyncSession(bind=conn, join_transaction_mode="create_savepoint")
+        # expire_on_commit matches the app's own session factory
+        session = AsyncSession(
+            bind=conn, join_transaction_mode="create_savepoint", expire_on_commit=False
+        )
         try:
             yield session
         finally:

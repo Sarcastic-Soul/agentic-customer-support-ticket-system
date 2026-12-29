@@ -27,7 +27,7 @@ export function Transcript({ messages }: { messages: TranscriptLine[] }) {
       {messages.map((m) => {
         const role = ROLE[m.role] ?? { label: humanize(m.role), icon: UserIcon, mark: "text-ink-3" };
         const RoleIcon = role.icon;
-        const failed = m.delivery_status && !["sent", "delivered", "read"].includes(m.delivery_status);
+        const failed = m.delivery_status && !["pending", "sent", "delivered", "read"].includes(m.delivery_status);
         return (
           <li key={m.id} className="grid grid-cols-[4.75rem_minmax(0,1fr)] gap-3 py-3 sm:grid-cols-[6rem_minmax(0,1fr)]">
             <div className="pt-px">

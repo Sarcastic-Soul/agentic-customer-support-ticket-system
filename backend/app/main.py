@@ -29,19 +29,6 @@ async def lifespan(app: FastAPI):
     logger.info("shutdown")
 
 
-app = FastAPI(title="AI Customer Support", lifespan=lifespan)
-app.include_router(dev_router)
-app.include_router(web_ws_router)
-app.include_router(whatsapp_router)
-app.include_router(voice_router)
-app.include_router(kb_router)
-app.include_router(customer_router)
-app.include_router(console_router)
-app.include_router(auth_router)
-app.include_router(admin_router)
-
-
-@app.get("/health")
 async def health() -> dict:
     checks = {"db": False, "redis": False}
 
@@ -62,3 +49,23 @@ async def health() -> dict:
 
     ok = all(checks.values())
     return {"status": "ok" if ok else "degraded", "checks": checks}
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="AI Customer Support", lifespan=lifespan)
+    if settings.is_dev:
+        # Simulators let anyone write in as any customer
+        app.include_router(dev_router)
+    app.include_router(web_ws_router)
+    app.include_router(whatsapp_router)
+    app.include_router(voice_router)
+    app.include_router(kb_router)
+    app.include_router(customer_router)
+    app.include_router(console_router)
+    app.include_router(auth_router)
+    app.include_router(admin_router)
+    app.add_api_route("/health", health, methods=["GET"])
+    return app
+
+
+app = create_app()

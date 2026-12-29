@@ -3,6 +3,7 @@ every other channel - the ingress webhook is a thin transport, this module
 is where "what a WhatsApp message looks like" lives, matching app/channels/web.py.
 """
 
+import asyncio
 from datetime import UTC, datetime
 
 import httpx
@@ -91,7 +92,9 @@ class WhatsAppAdapter:
 
     async def send(self, reply: OutboundMessage) -> DeliveryReceipt:
         try:
-            message = self._client.messages.create(
+            # Twilio's client is blocking - keep it off the event loop
+            message = await asyncio.to_thread(
+                self._client.messages.create,
                 from_=settings.twilio_whatsapp_from,
                 to=f"whatsapp:{reply.external_thread_id}",
                 body=reply.text,
