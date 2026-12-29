@@ -26,6 +26,9 @@ CPU) over query and chunk together, then keeps the top `RETRIEVAL_FINAL_K`.
 
 ### 2. Langfuse tracing, self-hosted, optional
 
+**Changed 2026-12-29:** the bundled compose file and `make langfuse` are gone.
+The code integration stays; point `LANGFUSE_HOST` at any instance.
+
 `app/observability.py`, `docker-compose.langfuse.yml`, `make langfuse`.
 
 - **Why it is in now:** 0003 ruled out *building* a trace UI. Langfuse is an
@@ -89,6 +92,9 @@ CPU) over query and chunk together, then keeps the top `RETRIEVAL_FINAL_K`.
 - **Never caches the stub provider.**
 
 ### 6. promptfoo for prompt regression
+
+**Removed 2026-12-29:** it repeated what `make eval` already checks and was one
+more tool to keep working.
 
 `eval/promptfoo/`, `make promptfoo`.
 

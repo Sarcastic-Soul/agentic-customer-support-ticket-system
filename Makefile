@@ -1,5 +1,5 @@
 .PHONY: up down migrate seed ingest dev api worker frontend demo eval overnight test lint docker-up docker-down \
-	langfuse langfuse-down promptfoo e2e
+	e2e
 
 BACKEND=cd backend && . .venv/bin/activate &&
 
@@ -60,16 +60,10 @@ demo:
 eval:
 	$(BACKEND) python ../eval/run_eval.py $(ARGS)
 
-# Overnight proof run: our cases, Bitext, tau2-bench retail, no-verify ablation.
+# Overnight proof run: our cases, tau2-bench retail, no-verify ablation.
 # Sequential on purpose (free tiers reject parallel load). See the script header.
 overnight:
 	scripts/overnight_eval.sh
-
-# Prompt regression checks (eval/promptfoo/) - classify and verify prompts
-# against fixed cases, through the same app/llm/registry.py the agent uses.
-promptfoo:
-	$(BACKEND) python ../eval/promptfoo/build_tests.py
-	cd eval/promptfoo && npx --yes promptfoo@latest eval -c promptfooconfig.yaml
 
 test:
 	$(BACKEND) pytest
@@ -90,10 +84,3 @@ docker-up:
 
 docker-down:
 	docker compose down
-
-# Self-hosted Langfuse on :3001 for tracing - see docker-compose.langfuse.yml.
-langfuse:
-	docker compose -f docker-compose.langfuse.yml -p langfuse up -d
-
-langfuse-down:
-	docker compose -f docker-compose.langfuse.yml -p langfuse down

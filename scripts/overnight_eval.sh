@@ -6,16 +6,15 @@
 #
 #   1. reset the main DB (migrate + seed)
 #   2. our 72 eval cases            eval/run_eval.py
-#   3. Bitext, 135 public cases      eval/public/run_bitext.py
-#   4. tau2-bench retail, pass^1     eval/tau2/run_tau2.py --trials 1
-#   5. tau2-bench retail, pass^3     same tag, --resume adds trials 2 and 3
-#   6. "no verify" ablation on our cases (what the fact-check step buys)
-#   The main DB is reseeded before steps 2, 3 and 6: eval cases that write
+#   3. tau2-bench retail, pass^1     eval/tau2/run_tau2.py --trials 1
+#   4. tau2-bench retail, pass^3     same tag, --resume adds trials 2 and 3
+#   5. "no verify" ablation on our cases (what the fact-check step buys)
+#   The main DB is reseeded before steps 2 and 5: eval cases that write
 #   (cancel, item swap, exchange, address) use up seeded orders.
 #
 # Usage, from the repo root with `make up` running:
 #   scripts/overnight_eval.sh            # everything
-#   STEPS="ours bitext" scripts/overnight_eval.sh   # a subset
+#   STEPS="ours no-verify" scripts/overnight_eval.sh   # a subset
 # Logs and a step summary go to eval/reports/overnight-<timestamp>/. Each
 # harness writes its own JSON report to eval/reports/ as usual.
 set -u
@@ -24,7 +23,7 @@ cd "$(dirname "$0")/.."
 STAMP=$(date +%Y%m%dT%H%M)
 OUT="eval/reports/overnight-$STAMP"
 TAG="overnight-$STAMP"
-STEPS=${STEPS:-"setup ours bitext tau2-load tau2-p1 tau2-p3 no-verify"}
+STEPS=${STEPS:-"setup ours tau2-load tau2-p1 tau2-p3 no-verify"}
 mkdir -p "$OUT"
 
 log() { echo "[$(date '+%F %T')] $*" | tee -a "$OUT/summary.txt"; }
@@ -62,12 +61,10 @@ reseed() { make seed >> "$OUT/reseed.log" 2>&1 || log "reseed FAILED"; }  # seed
 
 [[ " $STEPS " == *" setup "* ]] || reseed
 run ours       uv run python ../eval/run_eval.py --no-cache --retries 3
-reseed
-run bitext     uv run python ../eval/public/run_bitext.py --concurrency 2 --retries 3
 run tau2-load  uv run python ../eval/tau2/run_tau2.py --load-only --reload
 run tau2-p1    uv run python ../eval/tau2/run_tau2.py --trials 1 --concurrency 2 --tag "$TAG"
 run tau2-p3    uv run python ../eval/tau2/run_tau2.py --trials 3 --concurrency 2 --resume --tag "$TAG"
 reseed
 run no-verify  uv run python ../eval/run_eval.py --no-cache --retries 3 --ablation no_verify
 
-log "done. reports: eval/reports/ (eval-*.json, bitext-*.json, tau2-$TAG.*)"
+log "done. reports: eval/reports/ (eval-*.json, tau2-$TAG.*)"

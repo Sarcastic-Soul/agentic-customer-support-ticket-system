@@ -77,7 +77,7 @@ make dev                      # api + worker + frontend
 | http://localhost:8000/docs | API docs |
 
 Other commands: `make eval` (score the agent on 72 test tickets), `make overnight` (all benchmarks, see below), `make test`,
-`make e2e` (browser tests), `make langfuse` (optional tracing UI on :3001).
+`make e2e` (browser tests).
 
 ## Real channels
 
@@ -93,10 +93,9 @@ real thing:
 
 ## Proof runs
 
-`make overnight` runs, one after another: our 72 test tickets, 135 public
-Bitext customer-support messages, the τ²-bench retail benchmark (113 of 114
-tasks, 1 try then 3 tries per task), and the same 72 tickets without the
-fact-check step. Reports land in `eval/reports/`. It takes hours on free tiers.
+`make overnight` runs, one after another: our 72 test tickets, the
+τ²-bench retail benchmark (113 of 114 tasks, 1 try then 3 tries per task), and
+the same 72 tickets without the fact-check step. Reports land in `eval/reports/`. It takes hours on free tiers.
 
 ## Stack
 

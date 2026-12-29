@@ -85,7 +85,7 @@ channel's style (short and plain for WhatsApp and voice).
 Every run, step and tool call is saved (`agent_runs`, `agent_steps`,
 `tool_calls`) with timings, tokens and cost. That powers the "why did the AI do
 that?" screen in the admin console and the evaluation harness. Langfuse
-(`make langfuse`) can show the same runs with every prompt and response.
+(optional, set its keys in `.env`) can show the same runs with every prompt and response.
 
 ## The apps
 

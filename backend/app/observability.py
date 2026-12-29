@@ -4,7 +4,7 @@ agent_runs / agent_steps / tool_calls stay the record of truth (CLAUDE.md
 non-negotiable #9) - the eval harness and the console read those. Langfuse is
 a second, richer view for debugging: every prompt, every LLM response, token
 counts and timings, nested under one trace per run. It is off unless both
-LANGFUSE_* keys are set, and runs self-hosted (`make langfuse`, port 3001),
+LANGFUSE_* keys are set, and runs against any Langfuse instance (`LANGFUSE_HOST`),
 so no customer text leaves the machine. See docs/decisions/0008-upgrades.md.
 
 LangGraph passes the callbacks in the graph config down to every LLM call
