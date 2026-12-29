@@ -1,4 +1,4 @@
-.PHONY: up down migrate seed ingest dev api worker frontend demo eval overnight test lint docker-up docker-down \
+.PHONY: up down migrate seed ingest dev api worker frontend demo eval corrections overnight test lint docker-up docker-down \
 	e2e
 
 BACKEND=cd backend && . .venv/bin/activate &&
@@ -59,6 +59,10 @@ demo:
 # make eval ARGS="--all-ablations --sweep-confidence"
 eval:
 	$(BACKEND) python ../eval/run_eval.py $(ARGS)
+
+# Copy corrections made in the console into eval/dataset/corrections.jsonl
+corrections:
+	$(BACKEND) python ../eval/export_corrections.py
 
 # Overnight proof run: our cases, tau2-bench retail, no-verify ablation.
 # Sequential on purpose (free tiers reject parallel load). See the script header.

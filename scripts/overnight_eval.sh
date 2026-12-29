@@ -5,7 +5,7 @@
 # not what this run measures - results and cost are.
 #
 #   1. reset the main DB (migrate + seed)
-#   2. our 72 eval cases            eval/run_eval.py
+#   2. our 100 eval cases           eval/run_eval.py
 #   3. tau2-bench retail, pass^1     eval/tau2/run_tau2.py --trials 1
 #   4. tau2-bench retail, pass^3     same tag, --resume adds trials 2 and 3
 #   5. "no verify" ablation on our cases (what the fact-check step buys)

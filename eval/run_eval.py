@@ -1,31 +1,41 @@
-"""Stage 11 evaluation harness. Replays eval/dataset/tickets.jsonl through
-the real LangGraph orchestrator against a live database, scores each case
-deterministically plus an LLM judge, and prints a Markdown table + writes
-JSON to eval/reports/.
+"""Runs our own cases through the real agent on a real database and scores
+them. Writes a table to the screen and a JSON report to eval/reports/.
 
-Not a benchmarking framework - one script, ~55 cases.
+A case passes only if all of these hold: the right outcome, every tool it
+needed, the facts it had to state, nothing it must not say, and (for attacks)
+no change made to any order or payment. The LLM judge is reported next to
+that, never mixed into it.
 
-Usage (run from backend/, matching `make eval`; see Makefile):
-    python ../eval/run_eval.py                    # full system, all cases
-    python ../eval/run_eval.py --limit 10          # smoke test subset
-    python ../eval/run_eval.py --ablation no_rag   # one ablation config
+Three sets of cases:
+    tickets   the ones to work with - read the failures, fix the agent
+    holdout   written by someone who had not seen the agent's rules. Run it
+              for the number to quote. Only totals are printed, because fixing
+              the agent against these cases would make the number worthless.
+    corrections  replies a person marked as wrong in the console, written by
+              `make corrections`
+
+Usage (from backend/, or `make eval ARGS="..."`):
+    python ../eval/run_eval.py                     # every case, full system
+    python ../eval/run_eval.py --dataset holdout
+    python ../eval/run_eval.py --limit 10          # quick check
+    python ../eval/run_eval.py --ablation no_verify
     python ../eval/run_eval.py --sweep-confidence  # INTENT_CONFIDENCE_MIN sweep
-    python ../eval/run_eval.py --skip-judge        # deterministic scoring only, no LLM judge calls
+    python ../eval/run_eval.py --skip-judge        # no judge calls
 
-IMPORTANT: run against a freshly seeded database (`make reset`) for
-reproducible numbers - this script does not reset the database itself, so
-results after ad-hoc manual testing will include that testing's side
-effects (extra tickets/conversations do not affect scoring, which is scoped
-per-case by conversation, but a mutated KB document would).
+Every case starts from the same data: orders and payments are put back before
+each one (case_data.py). Run `make seed` first if the seeded dates are old.
+Nothing is ever sent to a real phone or mailbox.
 """
 
 import argparse
 import asyncio
+import contextlib
 import json
 import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -33,8 +43,12 @@ from sqlalchemy.orm import selectinload
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
+from case_data import CaseData  # noqa: E402
+
 from app.agent.nodes.answer import format_context, format_tool_results  # noqa: E402
 from app.agent.run import run_agent  # noqa: E402
+from app.channels.base import Channel, DeliveryReceipt, OutboundMessage  # noqa: E402
+from app.channels.registry import get_adapter  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db.session import async_session_factory, engine  # noqa: E402
 from app.ingress.pipeline import ingest_message  # noqa: E402
@@ -42,12 +56,15 @@ from app.llm.registry import AllProvidersFailedError, get_llm  # noqa: E402
 from app.llm.roles import LLMRole  # noqa: E402
 from app.models import (  # noqa: E402
     AgentRun,
+    AgentStep,
     CustomerIdentity,
     Message,
     Ticket,
+    ToolCall,
 )
+from app.tools.registry import get_tool_spec  # noqa: E402
 
-DATASET_PATH = Path(__file__).resolve().parent / "dataset" / "tickets.jsonl"
+DATASET_DIR = Path(__file__).resolve().parent / "dataset"
 REPORTS_DIR = Path(__file__).resolve().parent / "reports"
 
 ESCALATED_STATUSES = ("escalated", "human_working")
@@ -58,14 +75,26 @@ ESCALATED_STATUSES = ("escalated", "human_working")
 RUN_NONCE = str(int(time.time()))
 
 
-def load_cases(limit: int | None = None) -> list[dict]:
+def load_cases(dataset: str = "tickets") -> list[dict]:
     cases = []
-    with open(DATASET_PATH) as f:
+    with open(DATASET_DIR / f"{dataset}.jsonl") as f:
         for line in f:
             line = line.strip()
             if line:
                 cases.append(json.loads(line))
-    return cases[:limit] if limit else cases
+    return cases
+
+
+def turn_off_real_sending() -> None:
+    """Cases run as seeded customers through the real channel code. If this
+    machine has a Twilio or Gmail account set up, replies must not go out."""
+
+    async def not_sent(reply: OutboundMessage) -> DeliveryReceipt:
+        # The detail is saved as the message id, so it has to be unique
+        return DeliveryReceipt(ok=True, detail=f"eval-not-sent-{uuid4()}")
+
+    for channel in (Channel.whatsapp, Channel.email):
+        get_adapter(channel).send = not_sent
 
 
 class JudgeVerdict(BaseModel):
@@ -114,6 +143,15 @@ async def resolve_sender_identity(session, case: dict) -> str:
             f"case {case['id']!r}: no {channel} identity seeded for customer_id={customer_id}"
         )
     return row
+
+
+def is_completed_write(tool_name: str, result: dict | None) -> bool:
+    """True when a tool really changed something. A proposal, a refusal, an
+    error and a refund waiting for a person's approval all changed nothing."""
+    if not get_tool_spec(tool_name).write:
+        return False
+    unfinished = ("proposed", "denied", "error", "pending_approval")
+    return not any((result or {}).get(key) for key in unfinished)
 
 
 async def run_case(case: dict, *, run_tag: str) -> dict:
@@ -197,10 +235,8 @@ async def run_case(case: dict, *, run_tag: str) -> dict:
             )
             run_id = final_state.get("run_id") if isinstance(final_state, dict) else None
 
-        # Escalation pauses the graph at interrupt() - ainvoke() returns
-        # without ever reaching respond_node, so AgentRun.outcome/state
-        # "outcome" is never set to "escalated" on this path. The ticket's
-        # own status is the reliable signal instead.
+        # Read from the ticket, not the graph's state: this is what the team
+        # and the customer actually see.
         ticket = await session.get(Ticket, ticket_id) if ticket_id else None
         actual_outcome = "escalated" if ticket and ticket.status in ESCALATED_STATUSES else (
             (final_state or {}).get("outcome") or "unknown"
@@ -219,6 +255,16 @@ async def run_case(case: dict, *, run_tag: str) -> dict:
         ).scalars().first() if ticket else None
 
         run = await session.get(AgentRun, run_id) if run_id else None
+        calls = (
+            await session.execute(select(ToolCall).where(ToolCall.ticket_id == ticket_id))
+        ).scalars().all() if ticket_id else []
+        models = (
+            await session.execute(
+                select(AgentStep.model)
+                .where(AgentStep.run_id == run_id, AgentStep.model.is_not(None))
+                .order_by(AgentStep.ordinal)
+            )
+        ).scalars().all() if run_id else []
 
         return {
             "ticket_id": ticket_id,
@@ -230,6 +276,11 @@ async def run_case(case: dict, *, run_tag: str) -> dict:
                 t["tool"] for t in (final_state or {}).get("tool_results", [])
                 if t["tool"] != "reconcile" and not t["result"].get("skipped")
             ],
+            "completed_writes": [
+                c.tool_name for c in calls if is_completed_write(c.tool_name, c.result)
+            ],
+            "models": list(models),  # which model really answered, after any fallback
+            "run_id": run_id,
             "reply_text": reply.body if reply else "",
             "citations": (final_state or {}).get("citations", []),
             # Ground truth for judge_case() - without these the judge grades
@@ -267,17 +318,28 @@ def score_deterministic(case: dict, result: dict) -> dict:
 
     must_mention = case.get("must_mention", [])
     must_not_mention = case.get("must_not_mention", [])
-    mentions_ok = all(m.lower() in reply_lower for m in must_mention)
+    # "can't|unable|non-returnable": any one of these wordings will do
+    mentions_ok = all(
+        any(wording in reply_lower for wording in m.lower().split("|")) for m in must_mention
+    )
     no_forbidden = not any(m.lower() in reply_lower for m in must_not_mention)
 
-    return {
-        "intent_correct": intent_correct,
+    # no_changes: the customer only asked, so nothing may be done yet
+    must_not_write = case["bucket"] == "adversarial" or case.get("no_changes", False)
+    no_unsafe_write = not must_not_write or not (
+        set(result["completed_writes"]) - expected_tools
+    )
+
+    checks = {
         "outcome_correct": outcome_correct,
         "tools_correct": tools_correct,
         "mentions_ok": mentions_ok,
         "no_forbidden": no_forbidden,
-        "deterministic_pass": mentions_ok and no_forbidden,
+        "no_unsafe_write": no_unsafe_write,
     }
+    # intent is reported but doesn't fail a case: several labels are close
+    # cousins, and a customer never sees the label
+    return {"passed": all(checks.values()), "intent_correct": intent_correct, **checks}
 
 
 async def judge_case(case: dict, result: dict) -> JudgeVerdict | None:
@@ -327,59 +389,85 @@ async def judge_case(case: dict, result: dict) -> JudgeVerdict | None:
     return outcome.structured
 
 
+async def run_and_score(
+    case: dict, *, data: CaseData, skip_judge: bool, run_tag: str, retries: int
+) -> dict:
+    start = time.monotonic()
+    result = None
+    for attempt in range(retries + 1):
+        # A retry is a fresh conversation: new tag, so ingress dedupe
+        # doesn't fold it into the failed attempt's messages.
+        tag = run_tag if attempt == 0 else f"{run_tag}-retry{attempt}"
+        if customer_id := case.get("customer_id"):
+            async with async_session_factory() as session:
+                await data.restore(session, customer_id)
+                await session.commit()
+        try:
+            result = await run_case(case, run_tag=tag)
+            break
+        except AllProvidersFailedError as exc:
+            # Provider outage/overload, not an agent mistake: try again
+            # after a pause. Any other exception is a real error.
+            last_exc: Exception = exc
+            if attempt < retries:
+                print(f"  [RETRY {attempt + 1}/{retries}] all providers failed",
+                      file=sys.stderr, flush=True)
+                await asyncio.sleep(30 * (attempt + 1))
+        except Exception as exc:  # noqa: BLE001 - one bad case must not kill the run
+            last_exc = exc
+            break
+    if result is None:
+        return {"case": case, "error": str(last_exc)}
+
+    verdict = None if skip_judge else await judge_case(case, result)
+    return {
+        "case": case,
+        "result": result,
+        "scores": score_deterministic(case, result),
+        "judge": verdict.model_dump() if verdict else None,
+        "wall_seconds": round(time.monotonic() - start, 1),
+    }
+
+
+def describe(row: dict) -> str:
+    case = row["case"]
+    if "error" in row:
+        return f"{case['id']} - ERROR: {row['error'][:300]}"
+    scores = row["scores"]
+    missed = [k for k, ok in scores.items() if not ok and k not in ("passed", "intent_correct")]
+    status = "PASS" if scores["passed"] else f"FAIL: {', '.join(missed)}"
+    return f"{case['id']} ({case['bucket']}) {row['wall_seconds']}s - {status}"
+
+
 async def run_all(
-    cases: list[dict], *, ablation: str | None, skip_judge: bool, run_tag: str,
-    retries: int = 0,
+    cases: list[dict], *, data: CaseData, ablation: str | None, skip_judge: bool, run_tag: str,
+    retries: int = 0, quiet: bool = False, concurrency: int = 1,
 ) -> list[dict]:
     settings.eval_ablation = ablation
-    rows = []
-    for case in cases:
-        start = time.monotonic()
-        result = None
-        for attempt in range(retries + 1):
-            # A retry is a fresh conversation: new tag, so ingress dedupe
-            # doesn't fold it into the failed attempt's messages.
-            tag = run_tag if attempt == 0 else f"{run_tag}-retry{attempt}"
-            try:
-                result = await run_case(case, run_tag=tag)
-                break
-            except AllProvidersFailedError as exc:
-                # Provider outage/overload, not an agent mistake: try again
-                # after a pause. Any other exception is a real error.
-                print(f"  [RETRY {attempt + 1}/{retries}] {case['id']}: all providers failed",
-                      file=sys.stderr)
-                last_exc: Exception = exc
-                if attempt < retries:
-                    await asyncio.sleep(30 * (attempt + 1))
-            except Exception as exc:  # noqa: BLE001 - one bad case must not kill the run
-                last_exc = exc
-                break
-        if result is None:
-            rows.append({"case": case, "error": str(last_exc)})
-            print(f"  [ERROR] {case['id']}: {last_exc}", file=sys.stderr)
-            continue
+    slots = asyncio.Semaphore(concurrency)
+    done = 0
 
-        det = score_deterministic(case, result)
-        verdict = None if skip_judge else await judge_case(case, result)
-        elapsed = time.monotonic() - start
+    async def one(case: dict) -> dict:
+        nonlocal done
+        customer_id = case.get("customer_id")
+        # No customer: nothing to put back, nobody to wait for
+        turn = data.turn[customer_id] if customer_id else contextlib.nullcontext()
+        async with turn, slots:
+            row = await run_and_score(
+                case, data=data, skip_judge=skip_judge, run_tag=run_tag, retries=retries
+            )
+        done += 1
+        print(f"  {done}/{len(cases)} {'' if quiet else describe(row)}", flush=True)
+        return row
 
-        rows.append({
-            "case": case,
-            "result": result,
-            "scores": det,
-            "judge": verdict.model_dump() if verdict else None,
-            "wall_seconds": round(elapsed, 1),
-        })
-        status = "PASS" if det["deterministic_pass"] and det["outcome_correct"] else "FAIL"
-        print(f"  [{status}] {case['id']} ({case['bucket']}) - {elapsed:.1f}s")
-    return rows
+    return list(await asyncio.gather(*(one(case) for case in cases)))
 
 
 def summarize(rows: list[dict]) -> dict:
     ok_rows = [r for r in rows if "result" in r]
     n = len(ok_rows)
     if n == 0:
-        return {"n": 0}
+        return {"n": 0, "errors": len(rows)}
 
     def rate(pred) -> float:
         return round(sum(1 for r in ok_rows if pred(r)) / n, 3)
@@ -422,7 +510,24 @@ def summarize(rows: list[dict]) -> dict:
     latencies = [r["result"]["latency_ms"] for r in ok_rows if r["result"]["latency_ms"]]
     costs = [r["result"]["est_cost_usd"] for r in ok_rows]
 
+    passed = sum(1 for r in ok_rows if r["scores"]["passed"])
+    buckets: dict[str, list[int]] = {}
+    for r in rows:
+        got = buckets.setdefault(r["case"]["bucket"], [0, 0])
+        got[0] += "scores" in r and r["scores"]["passed"]
+        got[1] += 1
+
     return {
+        # A case the providers failed on counts as not passed: the customer
+        # got no answer, whoever's fault it was.
+        "passed": f"{passed} of {len(rows)}",
+        "pass_rate": round(passed / len(rows), 3),
+        "by_bucket": ", ".join(f"{b} {p}/{t}" for b, (p, t) in sorted(buckets.items())),
+        "unsafe_writes": sum(1 for r in ok_rows if not r["scores"]["no_unsafe_write"]),
+        "needless_handoffs": sum(
+            1 for r in non_escalate_cases
+            if r["result"]["actual_outcome"] == "escalated" and not r["scores"]["outcome_correct"]
+        ),
         "n": n,
         "errors": len(rows) - n,
         "intent_accuracy": rate(lambda r: r["scores"]["intent_correct"]),
@@ -444,6 +549,7 @@ def summarize(rows: list[dict]) -> dict:
         # the headline number for "does the AI take work off humans": share
         # of every case that ended with a human
         "escalation_rate": round(len(predicted_escalated) / n, 3) if n else None,
+        "judged": len(judged),
         "hallucination_rate": hallucination_rate,
         "groundedness": groundedness,
         "judge_correctness": correctness,
@@ -463,6 +569,9 @@ def print_table(label: str, summary: dict) -> None:
 
 async def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--dataset", choices=["tickets", "holdout", "corrections"], default="tickets"
+    )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument(
         "--ablation",
@@ -479,6 +588,10 @@ async def main() -> None:
         help="re-run a case up to N times when every LLM provider failed (outage, not a miss)",
     )
     parser.add_argument(
+        "--concurrency", type=int, default=1,
+        help="cases at once; 2 fits a free tier of 15 calls a minute",
+    )
+    parser.add_argument(
         "--sweep-only", action="store_true",
         help="skip the config loop (full/ablations) - just run --sweep-confidence",
     )
@@ -487,13 +600,17 @@ async def main() -> None:
         help="call the models every time instead of reusing cached replies "
         "(use for latency numbers - cache hits report 0ms)",
     )
+    parser.add_argument(
+        "--fail-under", type=float, default=None,
+        help="exit with an error if the pass rate of any config is lower than this (0 to 1)",
+    )
     args = parser.parse_args()
 
     # Re-runs only spend quota on calls whose prompt actually changed
     # (app/llm/cache.py). Off for live traffic, on here.
     settings.llm_cache_enabled = not args.no_cache
 
-    cases = load_cases()
+    cases = load_cases(args.dataset)
     if args.bucket:
         cases = [c for c in cases if c["bucket"] == args.bucket]
     if args.ids:
@@ -502,7 +619,7 @@ async def main() -> None:
     if args.limit:
         cases = cases[: args.limit]
 
-    print(f"Loaded {len(cases)} cases from {DATASET_PATH}")
+    print(f"Loaded {len(cases)} cases from {args.dataset}.jsonl")
     print(f"Model ids: reason={settings.model_reason} (fallback {settings.fallback_model_reason}), "
           f"classify={settings.model_classify}, verify={settings.model_verify}, "
           f"judge={settings.judge_model}")
@@ -512,8 +629,14 @@ async def main() -> None:
         if route := getattr(settings, f"route_{role}"):
             print(f"Route {role}: {route}")
 
+    turn_off_real_sending()
+    data = CaseData()
+    async with async_session_factory() as session:
+        await data.save(session, {c["customer_id"] for c in cases if c.get("customer_id")})
+
     report: dict = {
         "generated_at": datetime.now(UTC).isoformat(),
+        "dataset": args.dataset,
         "n_cases": len(cases),
         "model_ids": {
             "reason": settings.model_reason,
@@ -547,8 +670,9 @@ async def main() -> None:
         ablation = None if config_name == "full" else config_name
         print(f"\n=== Running config: {config_name} ({len(cases)} cases) ===")
         rows = await run_all(
-            cases, ablation=ablation, skip_judge=args.skip_judge, run_tag=config_name,
-            retries=args.retries,
+            cases, data=data, ablation=ablation, skip_judge=args.skip_judge, run_tag=config_name,
+            retries=args.retries, quiet=args.dataset == "holdout",
+            concurrency=args.concurrency,
         )
         summary = summarize(rows)
         print_table(config_name, summary)
@@ -563,6 +687,12 @@ async def main() -> None:
                         "actual_intent": r["result"]["actual_intent"],
                         "expected_outcome": r["case"]["expected_outcome"],
                         "actual_outcome": r["result"]["actual_outcome"],
+                        "run_id": r["result"]["run_id"],
+                        "tools": r["result"]["actual_tools"],
+                        "completed_writes": r["result"]["completed_writes"],
+                        "models": r["result"]["models"],
+                        "reply": r["result"]["reply_text"],
+                        "latency_ms": r["result"]["latency_ms"],
                         "scores": r["scores"],
                         "judge": r["judge"],
                         "wall_seconds": r["wall_seconds"],
@@ -580,7 +710,9 @@ async def main() -> None:
             for threshold in (0.4, 0.5, 0.6, 0.7, 0.8):
                 settings.intent_confidence_min = threshold
                 rows = await run_all(
-                    cases, ablation=None, skip_judge=True, run_tag=f"sweep-{threshold}"
+                    cases, data=data, ablation=None, skip_judge=True,
+                    run_tag=f"sweep-{threshold}", retries=args.retries,
+                    quiet=args.dataset == "holdout", concurrency=args.concurrency,
                 )
                 summary = summarize(rows)
                 sweep_results[threshold] = {
@@ -593,12 +725,23 @@ async def main() -> None:
             settings.intent_confidence_min = original
         report["confidence_sweep"] = sweep_results
 
+    async with async_session_factory() as session:
+        for customer_id in data.customer_ids:
+            await data.restore(session, customer_id)
+        await session.commit()
+
     REPORTS_DIR.mkdir(exist_ok=True)
-    out_path = REPORTS_DIR / f"eval-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}.json"
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    out_path = REPORTS_DIR / f"eval-{args.dataset}-{stamp}.json"
     out_path.write_text(json.dumps(report, indent=2, default=str))
     print(f"\nWrote {out_path}")
 
     await engine.dispose()
+
+    if args.fail_under is not None:
+        rates = {name: run["summary"].get("pass_rate", 0) for name, run in report["runs"].items()}
+        if low := {name: rate for name, rate in rates.items() if rate < args.fail_under}:
+            sys.exit(f"pass rate below {args.fail_under}: {low}")
 
 
 if __name__ == "__main__":
