@@ -2,11 +2,12 @@
 is never called here - `decide` is replaced with canned answers shaped like
 the real response (captured from the live API 2026-12-02)."""
 
+import httpx
 import pytest
 
 from app.agent.nodes import classify as classify_mod
 from app.agent.nodes.classify import _decision_spec, classify_node, pick_from_decision
-from app.llm.decision import DecisionError, DecisionOutcome
+from app.llm.decision import DecisionError, DecisionOutcome, decide
 from app.llm.registry import LLMClient, parse_route
 from app.llm.roles import LLMRole
 
@@ -37,6 +38,21 @@ def test_two_part_message_gets_secondary_and_combined_confidence():
     assert secondary == "order_status"
     # 0.58 alone would fall under INTENT_CONFIDENCE_MIN (0.60) and hand off.
     assert conf == pytest.approx(0.99)
+
+
+def test_thanks_split_between_small_talk_labels_is_not_unsure():
+    intent, conf, secondary, _ = pick_from_decision(
+        _answers({"feedback": 0.57, "chitchat": 0.42, "human_request": 0.01})
+    )
+    assert (intent, secondary) == ("feedback", None)
+    assert conf == pytest.approx(0.99)
+
+
+def test_small_talk_with_a_real_request_keeps_the_request():
+    _, _, secondary, _ = pick_from_decision(
+        _answers({"feedback": 0.50, "order_status": 0.40, "chitchat": 0.10})
+    )
+    assert secondary == "order_status"
 
 
 def test_weak_second_choice_is_not_a_secondary_intent():
@@ -154,3 +170,23 @@ async def test_classify_node_falls_back_to_llm_when_decision_fails(monkeypatch):
     assert llm_called
     assert result["intent"] == "order_status"
     assert result["intent_confidence"] == 0.8
+
+
+async def test_the_api_key_never_reaches_the_url_or_the_logs(monkeypatch, caplog):
+    seen = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"answers": {}, "usage": {}})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "app.llm.decision.httpx.AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(answer), **kw),
+    )
+    monkeypatch.setattr("app.llm.decision.settings.gemini_api_key", "not-a-real-key")
+    with caplog.at_level("DEBUG"):
+        await decide("where is my order", {})
+    assert seen[0].headers["x-goog-api-key"] == "not-a-real-key"
+    assert "not-a-real-key" not in str(seen[0].url)
+    assert "not-a-real-key" not in caplog.text

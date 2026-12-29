@@ -114,6 +114,10 @@ class Settings(BaseSettings):
     max_clarifications: int = 2  # clarifying questions in a row before a handoff
     max_verify_repairs: int = 2
     conversation_idle_hours: int = 24
+    # Given to customers when a product hurt someone or they may harm
+    # themselves. India by default - change both for another country.
+    emergency_number: str = "112"
+    crisis_line: str = "Tele-MANAS on 14416 (free, 24 hours a day)"
 
     # whatsapp
     twilio_account_sid: str = ""

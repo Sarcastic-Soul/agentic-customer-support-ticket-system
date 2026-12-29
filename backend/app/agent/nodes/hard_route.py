@@ -3,7 +3,11 @@ from langchain_core.runnables import RunnableConfig
 from app.agent.specialists import pick_specialists
 from app.agent.state import AgentState
 from app.config import settings
-from app.policy.triggers import check_hard_triggers, mentions_order_number
+from app.policy.triggers import (
+    check_hard_triggers,
+    check_intent_triggers,
+    mentions_order_number,
+)
 
 
 async def hard_route_node(state: AgentState, config: RunnableConfig) -> dict:
@@ -13,7 +17,18 @@ async def hard_route_node(state: AgentState, config: RunnableConfig) -> dict:
     straight to escalate, saving the supervisor/retrieve/specialist round trip entirely
     for the cases that were never going to be auto-resolved anyway.
     """
-    hard = check_hard_triggers(state["latest_message"])
+    # A person has seen this message and handed it back to the AI, so it does
+    # not bounce straight back to them.
+    if state.get("human_note"):
+        return {}
+
+    # Before the confidence check below: a message that might be about someone
+    # getting hurt must not be answered with "could you tell me more?".
+    hard = (
+        state.get("person_trigger")  # the original wording, read in prepare
+        or check_hard_triggers(state["latest_message"])
+        or check_intent_triggers(state["intent"], state.get("secondary_intent"))
+    )
     if hard is not None:
         reason_code, priority = hard
         return {"escalation_reason_code": reason_code, "escalation_priority": priority}
@@ -21,10 +36,10 @@ async def hard_route_node(state: AgentState, config: RunnableConfig) -> dict:
     if state["ai_turns"] >= settings.max_ai_turns:
         return {"escalation_reason_code": "turn_budget_exceeded", "escalation_priority": "P3"}
 
-    if (
-        state["intent_confidence"] is not None
-        and state["intent_confidence"] < settings.intent_confidence_min
-    ):
+    confidence = state["intent_confidence"]
+    # 85% sure that nothing on the list fits is still not knowing what they want
+    unclear = state["intent"] == "unknown" and not state.get("secondary_intent")
+    if unclear or (confidence is not None and confidence < settings.intent_confidence_min):
         # An order number is named and the customer is known (customer_id is
         # trusted state): look the order up and answer from the data instead
         # of asking what they mean. Found live: "why was ORD-10002 cancelled?

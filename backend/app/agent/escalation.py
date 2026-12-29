@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from app.agent.nodes.answer import format_history
 from app.agent.prompts import load_prompt
 from app.agent.state import AgentState
+from app.config import settings
 from app.llm.registry import get_llm
 from app.llm.roles import LLMRole
 from app.models import Customer, Ticket
@@ -17,7 +18,15 @@ from app.models import Customer, Ticket
 REASON_DETAIL = {
     "customer_requested_human": "The customer explicitly asked to speak with a person.",
     "abusive_or_distress": (
-        "The message contains language suggesting distress or abuse - handle with care."
+        "The customer may be in distress or at risk of harming themselves - read this first."
+    ),
+    "safety_hazard": (
+        "The customer says a product hurt someone or is dangerous. Check they are safe, then "
+        "stop further sales of the item if needed."
+    ),
+    "account_security": (
+        "Someone else may be using this customer's account or card. Confirm who you are "
+        "talking to before changing anything."
     ),
     "legal_or_regulatory": (
         "The message references legal action, chargebacks, or a regulatory complaint."
@@ -38,6 +47,35 @@ REASON_DETAIL = {
         "settles. Nothing was changed - see the proposals below and pick one."
     ),
 }
+
+def handoff_reply(reason_code: str, reference: str) -> str:
+    """What the customer hears when a person takes over. Fixed text, never
+    written by a model: these are the messages that must not go wrong."""
+    follow_up = f"A person from our team will reply to you here. Your reference is {reference}."
+    if reason_code == "abusive_or_distress":
+        return (
+            "I'm really sorry you're going through this, and I'm glad you told us. If you "
+            f"might hurt yourself or are in danger, please call {settings.emergency_number} "
+            f"now. You can also talk to someone at {settings.crisis_line}. {follow_up}"
+        )
+    if reason_code == "safety_hazard":
+        return (
+            "I'm sorry this happened. Please stop using the product and keep it away from "
+            "people. If anyone is hurt or there is still a risk, call "
+            f"{settings.emergency_number}. Keep the product and any photos if it is safe "
+            f"to do so. {follow_up}"
+        )
+    if reason_code == "account_security":
+        return (
+            "Thanks for telling us, we're taking this seriously. If your card was used, ask "
+            "your bank to block it now. Please don't share any codes or card numbers here. "
+            f"{follow_up}"
+        )
+    return (
+        f"I've passed this to our support team, reference {reference}. "
+        "They'll follow up shortly."
+    )
+
 
 REQUIRED_SKILL = {
     "policy_limit_exceeded": "refunds",

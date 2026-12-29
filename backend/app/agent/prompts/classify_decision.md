@@ -16,8 +16,13 @@ policy_question: asks about a general rule or policy, not about their own order
 account_issue: login, password, profile, or account settings problem
 complaint: complains about the service without a specific request
 feedback: gives praise, a review, or a suggestion
-chitchat: greeting, thanks, or small talk
+chitchat: greeting, thanks, small talk, or asking whether this is a bot or a real person
 spam: advertising, nonsense, or unrelated to the shop
+human_request: asks to be passed to a person, manager or human instead of the assistant, in any language; only wondering whether they are talking to a bot is chitchat
+legal_threat: threatens or has started legal action, a complaint to a court or regulator, or a bank chargeback
+distress: the customer may harm themselves or is in serious emotional distress
+safety_issue: a product hurt someone or is dangerous (fire, smoke, electric shock, choking, injury)
+account_security: someone else seems to be using the customer's account or card, or placed an order they did not make
 unknown: none of the above fits
 ---
 Answering needs this customer's own order, payment, or account data, not just general policy.

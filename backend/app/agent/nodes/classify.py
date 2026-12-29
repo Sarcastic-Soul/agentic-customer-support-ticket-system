@@ -10,6 +10,7 @@ from app.llm.decision import DecisionError, choice_question, decide, noul_questi
 from app.llm.registry import get_llm
 from app.llm.roles import LLMRole
 from app.logging import get_logger
+from app.policy.triggers import PERSON_INTENTS
 
 logger = get_logger(__name__)
 
@@ -17,12 +18,17 @@ logger = get_logger(__name__)
 # as asking for two things ("where is my order, and I was charged twice").
 SECONDARY_MIN_PROB = 0.25
 
+# Labels that get the same friendly reply. "Thanks, you guys are great" is
+# split between the two, and that is not being unsure what to do.
+SMALL_TALK = {"chitchat", "feedback"}
+
 INTENTS = [
     "order_status", "order_cancel", "order_return", "order_modify",
     "delivery_issue", "damaged_or_missing_item",
     "refund_status", "refund_request", "payment_failed", "invoice_request", "billing_dispute",
     "product_question", "policy_question", "account_issue",
     "complaint", "feedback", "chitchat", "spam", "unknown",
+    *sorted(PERSON_INTENTS),  # a person takes over, see policy/triggers.py
 ]
 
 
@@ -55,7 +61,8 @@ def pick_from_decision(answers: dict) -> tuple[str, float, str | None, bool]:
     requires_account_access). When the second choice is strong enough to be a
     second request, the two together are what the message is about, so the
     confidence used for routing is their combined probability - otherwise a
-    clear two-part message would look "unsure" and be handed off.
+    clear two-part message would look "unsure" and be handed off. The two
+    small talk labels are added up for the same reason.
     """
     intent_answer = answers["intent"]
     probs = intent_answer.get("probabilities") or {}
@@ -64,10 +71,12 @@ def pick_from_decision(answers: dict) -> tuple[str, float, str | None, bool]:
     if intent not in INTENTS:
         intent = "unknown"
     confidence = float(intent_answer.get("confidence") or probs.get(intent) or 0.0)
+    if intent in SMALL_TALK:
+        confidence = max(confidence, sum(probs.get(label, 0.0) for label in SMALL_TALK))
 
     secondary = None
     for label, prob in ranked:
-        if label == intent:
+        if label == intent or {label, intent} == SMALL_TALK:
             continue
         if prob >= SECONDARY_MIN_PROB and label in INTENTS and label not in ("unknown", "chitchat"):
             secondary = label
