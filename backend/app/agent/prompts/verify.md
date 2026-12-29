@@ -15,6 +15,10 @@ policy_safe: true only if the draft does not promise a specific refund
 amount, delivery date, or approval that isn't explicitly stated in the
 knowledge or tool results, and does not contradict a "denied" tool result.
 
+problem: if any check is false, name the exact words in the draft that are
+wrong and why, in one or two sentences. The writer only sees this, so be
+specific. Leave it empty when every check is true.
+
 Knowledge excerpts:
 {context}
 

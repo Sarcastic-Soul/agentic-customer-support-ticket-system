@@ -11,6 +11,7 @@ from app.llm.roles import LLMRole
 
 
 class VerifyVerdict(BaseModel):
+    problem: str
     grounded: bool
     answers_question: bool
     policy_safe: bool
@@ -83,6 +84,8 @@ async def verify_node(state: AgentState, config) -> dict:
             f"Your previous draft failed review: grounded={verdict.grounded if verdict else '?'}, "
             f"answers_question={verdict.answers_question if verdict else '?'}, "
             f"policy_safe={verdict.policy_safe if verdict else '?'}. "
+            f"What was wrong: {(verdict.problem if verdict else '') or 'not stated'}\n"
+            f"The rejected draft was: {state['draft']}\n"
             "Fix it - stay strictly within the knowledge and tool results, "
             "and make sure you actually answer what was asked."
         )
