@@ -1,0 +1,102 @@
+# Lint, tests and build on every push. Nothing here calls a paid or rate-limited
+# AI provider: the backend runs on the offline stub model.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_DB: support
+          POSTGRES_USER: support
+          POSTGRES_PASSWORD: support
+        ports: ["5434:5432"]
+        options: >-
+          --health-cmd "pg_isready -U support -d support"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      LLM_PROVIDER: stub
+      LANGGRAPH_STRICT_MSGPACK: "true"
+      DATABASE_URL: postgresql+asyncpg://support:support@localhost:5434/support
+      CHECKPOINT_DATABASE_URL: postgresql://support:support@localhost:5434/support
+      REDIS_URL: redis://localhost:6379/0
+      FASTEMBED_CACHE_PATH: /home/runner/.cache/fastembed
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/fastembed
+          key: fastembed-${{ hashFiles('backend/app/config.py') }}
+      - name: Install
+        run: uv sync --locked && uv pip install -e .
+      - name: Lint
+        run: uv run --no-sync ruff check app tests ../eval
+      - name: Database, sample data, help articles
+        run: |
+          uv run --no-sync alembic upgrade head
+          uv run --no-sync python -m app.seed.run
+          uv run --no-sync python -m app.rag.ingest
+      - name: Tests
+        run: uv run --no-sync pytest -q
+      # With the AI switched off, clear wording must still reach a person and
+      # harmless look-alikes must not.
+      - name: Handoff rules hold with no AI
+        run: >-
+          uv run --no-sync python ../eval/run_eval.py --skip-judge --fail-under 1
+          --ids explicit-human-request,person-manager,person-hinglish,legal-threat,distress-explicit,safety-injury,near-are-you-human,near-what-is-chargeback,near-dead-battery,near-refund-over-limit
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-report
+          path: frontend/playwright-report
