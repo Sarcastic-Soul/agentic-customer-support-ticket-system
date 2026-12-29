@@ -52,6 +52,17 @@ _STREET_SUFFIX_RE = re.compile(
 )
 _UNIT_WORDS = {"suite", "apt", "apartment", "unit", "floor", "flat", "block", "building", "bldg"}
 
+# spaCy's English model takes ordinary Hindi words for names, so "kisi insaan
+# se baat karao" (let me talk to a person) reached the agent as
+# "[REDACTED_NAME] se baat karao". A lower-case hit containing one of these is
+# kept. The cost: "rohan ka order" in lower case keeps the first name.
+_HINGLISH_WORDS = frozenset(
+    "aap aapka aapke aapki aur bahut baat bhai bhi din do gaya gaye gayi hai hain ho hua hui "
+    "insaan jaldi ka kab kaise kar karao karna karo ke ki kisi ko koi kya kyu kyun liye main "
+    "mein mera mere meri mujhe na nahi nahin paisa paise raha rahi se tha thi tum wapas wala "
+    "ye yeh".split()
+)
+
 CARD_PLACEHOLDER = "[REDACTED_CARD]"
 CODE_PLACEHOLDER = "[REDACTED_CODE]"
 
@@ -97,6 +108,10 @@ def _is_address_part(text: str, start: int, end: int) -> bool:
     return bool(_STREET_SUFFIX_RE.match(text, end))
 
 
+def _is_hinglish(text: str) -> bool:
+    return text.islower() and bool(_HINGLISH_WORDS & set(re.findall(r"[a-z]+", text)))
+
+
 def _presidio_redact(text: str) -> str:
     global _presidio_failed
     if settings.pii_engine != "presidio" or _presidio_failed:
@@ -122,7 +137,9 @@ def _presidio_redact(text: str) -> str:
             continue
         if text[r.start:r.end] in placeholders or "REDACTED" in text[r.start:r.end]:
             continue  # already redacted by the regex layer
-        if r.entity_type == "PERSON" and _is_address_part(text, r.start, r.end):
+        if r.entity_type == "PERSON" and (
+            _is_address_part(text, r.start, r.end) or _is_hinglish(text[r.start:r.end])
+        ):
             continue
         if spans and r.start < spans[-1][1]:
             continue  # overlaps a longer span already taken
