@@ -1,4 +1,5 @@
 import { HeadsetIcon, RobotIcon, UserIcon, type Icon } from "@phosphor-icons/react";
+import type { ReactNode } from "react";
 import { cx } from "../lib/cx";
 import { humanize } from "../lib/format";
 
@@ -16,9 +17,16 @@ const ROLE: Record<string, { label: string; icon: Icon; mark: string }> = {
   human_agent: { label: "Agent", icon: HeadsetIcon, mark: "text-ochre" },
 };
 
-/** Read-only conversation log for agents: a ledger, not chat bubbles, so
- * long transcripts scan top to bottom without zig-zagging. */
-export function Transcript({ messages }: { messages: TranscriptLine[] }) {
+/** Conversation log for agents: a ledger, not chat bubbles, so long
+ * transcripts scan top to bottom without zig-zagging. `underReply` adds
+ * something below each AI reply. */
+export function Transcript({
+  messages,
+  underReply,
+}: {
+  messages: TranscriptLine[];
+  underReply?: (message: TranscriptLine) => ReactNode;
+}) {
   if (messages.length === 0) {
     return <p className="py-6 text-sm text-ink-3">No messages on this ticket yet.</p>;
   }
@@ -53,6 +61,7 @@ export function Transcript({ messages }: { messages: TranscriptLine[] }) {
                   {humanize(m.delivery_status)}
                 </p>
               )}
+              {m.role === "assistant" && underReply?.(m)}
             </div>
           </li>
         );

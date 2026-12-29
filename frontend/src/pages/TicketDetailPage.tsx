@@ -2,11 +2,13 @@ import { ArrowLeftIcon, RobotIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, getRouteApi } from "@tanstack/react-router";
 import { useState } from "react";
+import { CorrectReply } from "../components/CorrectReply";
 import { RunTrace } from "../components/RunTrace";
 import { Tabs } from "../components/Tabs";
 import { Transcript } from "../components/Transcript";
 import { ChannelMark, EmptyState, ErrorState, PanelHeading, PriorityMark, Skeleton, StatusMark } from "../components/ui";
 import { adminApi, type TicketDetail } from "../lib/admin-api";
+import { consoleApi, correctionsKey } from "../lib/console-api";
 import { clockTime, humanize, relativeTime, statusLabel } from "../lib/format";
 
 const route = getRouteApi("/admin/tickets/$ticketId");
@@ -27,6 +29,10 @@ export function TicketDetailPage() {
     queryKey: ["admin", "ticket", id, "runs"],
     queryFn: () => adminApi.ticketRuns(id),
     refetchInterval: 10000,
+  });
+  const correctionsQuery = useQuery({
+    queryKey: correctionsKey(id),
+    queryFn: () => consoleApi.corrections(id),
   });
 
   if (ticketQuery.isPending) return <DetailSkeleton />;
@@ -89,7 +95,18 @@ export function TicketDetailPage() {
           <section aria-label="Transcript">
             <PanelHeading aside={`${ticket.messages.length} messages`}>Transcript</PanelHeading>
             <div className="mt-1">
-              <Transcript messages={ticket.messages} />
+              <Transcript
+                messages={ticket.messages}
+                underReply={(m) =>
+                  correctionsQuery.isSuccess && (
+                    <CorrectReply
+                      message={m}
+                      ticketId={id}
+                      saved={correctionsQuery.data.find((c) => c.message_id === m.id)}
+                    />
+                  )
+                }
+              />
             </div>
           </section>
           <section aria-label="Status history">

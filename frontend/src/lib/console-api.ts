@@ -57,6 +57,21 @@ export type ApprovalOut = {
   created_at: string;
 };
 
+export type CorrectionProblem = "wrong_answer" | "should_have_handed_off" | "should_not_have_handed_off";
+
+/** One AI reply a person marked as wrong. `eval_case` is the test made from it. */
+export type Correction = {
+  id: number;
+  message_id: number;
+  ticket_id: number;
+  problem: CorrectionProblem;
+  note: string | null;
+  eval_case: { must_mention: string[]; must_not_mention: string[] };
+  created_at: string;
+};
+
+export const correctionsKey = (ticketId: number) => ["console", "corrections", ticketId] as const;
+
 /** Query key shared by the approvals page and the nav badge. */
 export const APPROVALS_KEY = ["console", "approvals"] as const;
 
@@ -97,6 +112,17 @@ export const consoleApi = {
       method: "POST",
       body: JSON.stringify({ summary }),
     }),
+
+  corrections: (ticketId: number) =>
+    request<Correction[]>(`/api/console/corrections?ticket_id=${ticketId}`),
+
+  saveCorrection: (body: {
+    message_id: number;
+    problem: CorrectionProblem;
+    must_say: string[];
+    must_not_say: string[];
+    note: string;
+  }) => request<Correction>("/api/console/corrections", { method: "POST", body: JSON.stringify(body) }),
 
   approvals: () => request<ApprovalOut[]>("/api/console/approvals"),
 

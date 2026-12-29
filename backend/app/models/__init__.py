@@ -8,7 +8,7 @@ from app.models.commerce import (
     Shipment,
     Transaction,
 )
-from app.models.escalation import Escalation, HumanAgent
+from app.models.escalation import Correction, Escalation, HumanAgent
 from app.models.kb import KBChunk, KBDocument
 from app.models.observability import AgentRun, AgentStep, ToolCall
 from app.models.support import (
@@ -41,6 +41,7 @@ __all__ = [
     "KBChunk",
     "HumanAgent",
     "Escalation",
+    "Correction",
     "AgentRun",
     "AgentStep",
     "ToolCall",

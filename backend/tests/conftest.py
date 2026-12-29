@@ -40,9 +40,8 @@ async def _dispose_engine_pool():
 async def session():
     """One connection per test, wrapped in a transaction that's rolled back at
     the end. Runs against the real dev database rather than a dedicated test
-    database or testcontainers - a deliberate prototype simplification (see
-    docs/decisions/0003-prototype-scope.md). Tests never see each other's data
-    because nothing is ever committed.
+    database or testcontainers, to keep setup to one command. Tests never see
+    each other's data because nothing is ever committed.
     """
     async with engine.connect() as conn:
         trans = await conn.begin()

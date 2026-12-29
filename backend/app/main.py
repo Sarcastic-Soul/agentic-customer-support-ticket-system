@@ -7,6 +7,7 @@ from sqlalchemy import text
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.console import router as console_router
+from app.api.corrections import router as corrections_router
 from app.api.customer import router as customer_router
 from app.api.demo import router as demo_router
 from app.api.dev import router as dev_router
@@ -64,6 +65,7 @@ def create_app() -> FastAPI:
     app.include_router(kb_router)
     app.include_router(customer_router)
     app.include_router(console_router)
+    app.include_router(corrections_router)
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.add_api_route("/health", health, methods=["GET"])
