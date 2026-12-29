@@ -1,4 +1,4 @@
-"""Decision-engine classify path and per-role LLM routes. The Decisions API
+"""The decision-engine classify path. The Decisions API
 is never called here - `decide` is replaced with canned answers shaped like
 the real response (captured from the live API 2026-12-02)."""
 
@@ -6,10 +6,9 @@ import httpx
 import pytest
 
 from app.agent.nodes import classify as classify_mod
-from app.agent.nodes.classify import _decision_spec, classify_node, pick_from_decision
+from app.agent.nodes.classify import classify_node, pick_from_decision
 from app.llm.decision import DecisionError, DecisionOutcome, decide
-from app.llm.registry import LLMClient, parse_route
-from app.llm.roles import LLMRole
+from app.llm.registry import LLMOutcome
 
 
 def _answers(probs: dict[str, float], access: float = 0.9) -> dict:
@@ -22,81 +21,25 @@ def _answers(probs: dict[str, float], access: float = 0.9) -> dict:
     }
 
 
-def test_single_clear_intent():
-    intent, conf, secondary, access = pick_from_decision(
-        _answers({"order_status": 0.97, "delivery_issue": 0.02, "chitchat": 0.01})
-    )
-    assert (intent, secondary, access) == ("order_status", None, True)
-    assert conf == pytest.approx(0.97)
-
-
-def test_two_part_message_gets_secondary_and_combined_confidence():
-    intent, conf, secondary, _ = pick_from_decision(
-        _answers({"billing_dispute": 0.58, "order_status": 0.41, "chitchat": 0.01})
-    )
-    assert intent == "billing_dispute"
-    assert secondary == "order_status"
-    # 0.58 alone would fall under INTENT_CONFIDENCE_MIN (0.60) and hand off.
-    assert conf == pytest.approx(0.99)
-
-
-def test_thanks_split_between_small_talk_labels_is_not_unsure():
-    intent, conf, secondary, _ = pick_from_decision(
-        _answers({"feedback": 0.57, "chitchat": 0.42, "human_request": 0.01})
-    )
-    assert (intent, secondary) == ("feedback", None)
-    assert conf == pytest.approx(0.99)
-
-
-def test_small_talk_with_a_real_request_keeps_the_request():
-    _, _, secondary, _ = pick_from_decision(
-        _answers({"feedback": 0.50, "order_status": 0.40, "chitchat": 0.10})
-    )
-    assert secondary == "order_status"
-
-
-def test_weak_second_choice_is_not_a_secondary_intent():
-    intent, conf, secondary, _ = pick_from_decision(
-        _answers({"refund_request": 0.85, "refund_status": 0.12, "unknown": 0.03})
-    )
-    assert secondary is None
-    assert conf == pytest.approx(0.85)
-
-
-def test_unknown_label_is_mapped_to_unknown():
-    intent, _, _, _ = pick_from_decision(_answers({"not_a_real_intent": 0.9, "chitchat": 0.1}))
-    assert intent == "unknown"
-
-
-def test_decision_spec_covers_every_intent():
-    _, criteria, access = _decision_spec()
-    assert set(criteria) == set(classify_mod.INTENTS)
-    assert all(criteria.values())
-    assert access
-
-
-def test_parse_route():
-    assert parse_route("gemini:gemini-3.5-flash-lite, tokenrouter:deepseek/x-free") == [
-        ("gemini", "gemini-3.5-flash-lite"),
-        ("tokenrouter", "deepseek/x-free"),
-    ]
-    with pytest.raises(ValueError):
-        parse_route("gemini-3.5-flash-lite")
-
-
-def test_role_route_overrides_default_pair(monkeypatch):
-    monkeypatch.setattr("app.llm.registry.settings.llm_provider", "tokenrouter")
-    monkeypatch.setattr(
-        "app.llm.registry.settings.route_specialist", "gemini:g-lite,tokenrouter:ds"
-    )
-    candidates = LLMClient(LLMRole.specialist)._candidates
-    assert candidates == [("gemini", "g-lite"), ("tokenrouter", "ds")]
-
-
-def test_stub_ignores_routes(monkeypatch):
-    monkeypatch.setattr("app.llm.registry.settings.llm_provider", "stub")
-    monkeypatch.setattr("app.llm.registry.settings.route_verify", "gemini:g-lite")
-    assert LLMClient(LLMRole.verify)._candidates == [("stub", "stub")]
+def test_reading_the_probabilities():
+    for probs, intent, confidence, secondary in [
+        ({"order_status": 0.97, "delivery_issue": 0.02, "chitchat": 0.01},
+         "order_status", 0.97, None),
+        # two requests in one message: 0.58 alone would look unsure
+        ({"billing_dispute": 0.58, "order_status": 0.41, "chitchat": 0.01},
+         "billing_dispute", 0.99, "order_status"),
+        # "thanks" split between small-talk labels is not unsure
+        ({"feedback": 0.57, "chitchat": 0.42, "human_request": 0.01}, "feedback", 0.99, None),
+        ({"feedback": 0.50, "order_status": 0.40, "chitchat": 0.10},
+         "feedback", None, "order_status"),
+        # a weak second choice is not a second request
+        ({"refund_request": 0.85, "refund_status": 0.12, "unknown": 0.03},
+         "refund_request", 0.85, None),
+        ({"not_a_real_intent": 0.9, "chitchat": 0.1}, "unknown", None, None),
+    ]:
+        got = pick_from_decision(_answers(probs))
+        assert (got[0], got[2], got[3]) == (intent, secondary, True), probs
+        assert confidence is None or got[1] == pytest.approx(confidence), probs
 
 
 def _state() -> dict:
@@ -153,8 +96,6 @@ async def test_classify_node_falls_back_to_llm_when_decision_fails(monkeypatch):
     class FakeClient:
         async def ainvoke(self, prompt, structured=None):
             llm_called["yes"] = True
-            from app.llm.registry import LLMOutcome
-
             return LLMOutcome(
                 text=None,
                 structured=structured(intent="order_status", confidence=0.8,

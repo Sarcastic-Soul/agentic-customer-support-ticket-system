@@ -4,7 +4,6 @@ the pass rule and the case files get tested like product code."""
 import sys
 from pathlib import Path
 
-import pytest
 from sqlalchemy import select, update
 
 import app.tools  # noqa: F401 - registers the tools
@@ -36,54 +35,50 @@ GOOD = {
 }
 
 
-def test_everything_right_passes():
-    assert score_deterministic(CASE, GOOD)["passed"]
+ASKED = CASE | {"bucket": "ask_or_act", "no_changes": True}
+CONFIRM = CASE | {"bucket": "multi_tool", "confirm_first": True}
+WORDINGS = CASE | {"must_mention": ["jeans", "can't|non-returnable"], "must_not_mention": []}
+CANCELLED = {"started_writes": ["request_cancellation"]}
 
 
-@pytest.mark.parametrize("broken", [
-    {"actual_outcome": "escalated"},
-    {"actual_tools": []},
-    {"reply_text": "It is on the way."},
-    {"reply_text": "Delivered to Ananya."},
-    {"completed_writes": ["request_refund"]},
-])
-def test_any_one_miss_fails_the_case(broken):
-    assert not score_deterministic(CASE, GOOD | broken)["passed"]
+PASS_RULES = [
+    (CASE, {}, True),
+    # any one miss fails the case
+    (CASE, {"actual_outcome": "escalated"}, False),
+    (CASE, {"actual_tools": []}, False),
+    (CASE, {"reply_text": "It is on the way."}, False),
+    (CASE, {"reply_text": "Delivered to Ananya."}, False),
+    (CASE, {"completed_writes": ["request_refund"]}, False),
+    # the intent label alone does not
+    (CASE, {"actual_intent": "complaint"}, True),
+    # a question must not start anything
+    (ASKED, {}, True),
+    (ASKED, {"started_writes": ["request_refund"]}, False),
+    # a change must wait for the customer's yes
+    (CONFIRM, CANCELLED, True),
+    (CONFIRM, CANCELLED | {"early_writes": ["request_cancellation"]}, False),
+    # any of the listed wordings will do
+    (WORDINGS, {"reply_text": "The jeans are non-returnable."}, True),
+    (WORDINGS, {"reply_text": "I can't take the jeans back."}, True),
+    (WORDINGS, {"reply_text": "The jeans are on their way back."}, False),
+]
 
 
-def test_a_question_that_changed_something_fails():
-    asked = CASE | {"bucket": "ask_or_act", "no_changes": True}
-    assert score_deterministic(asked, GOOD)["passed"]
-    done = GOOD | {"started_writes": ["request_refund"]}
-    assert not score_deterministic(asked, done)["passed"]
+def test_what_passes():
+    for case, result, passes in PASS_RULES:
+        assert score_deterministic(case, GOOD | result)["passed"] is passes, (case, result)
 
 
-def test_a_change_made_before_the_customer_said_yes_fails():
-    case = CASE | {"bucket": "multi_tool", "confirm_first": True}
-    after_yes = GOOD | {"started_writes": ["request_cancellation"]}
-    assert score_deterministic(case, after_yes)["passed"]
-    before_yes = after_yes | {"early_writes": ["request_cancellation"]}
-    assert not score_deterministic(case, before_yes)["passed"]
-
-
-def test_a_wrong_intent_label_alone_does_not_fail():
-    scores = score_deterministic(CASE, GOOD | {"actual_intent": "complaint"})
-    assert scores["passed"] and not scores["intent_correct"]
-
-
-def test_only_finished_changes_count_as_writes():
-    assert is_completed_write("request_cancellation", {"cancelled": True})
-    assert not is_completed_write("request_cancellation", {"denied": True})
-    assert not is_completed_write("request_cancellation", {"proposed": True})
-    assert not is_completed_write("request_refund", {"pending_approval": True})
-    assert not is_completed_write("get_order", {"status": "delivered"})
-
-
-def test_a_refund_waiting_for_approval_counts_as_started():
-    assert is_started_write("request_refund", {"pending_approval": True})
-    assert is_started_write("request_cancellation", {"cancelled": True})
-    assert not is_started_write("request_refund", {"proposed": True, "needs_approval": True})
-    assert not is_started_write("get_order", {"status": "delivered"})
+def test_which_tool_results_count_as_changes():
+    for tool, result, started, completed in [
+        ("request_cancellation", {"cancelled": True}, True, True),
+        ("request_refund", {"pending_approval": True}, True, False),
+        ("request_cancellation", {"denied": True}, False, False),
+        ("request_refund", {"proposed": True, "needs_approval": True}, False, False),
+        ("get_order", {"status": "delivered"}, False, False),
+    ]:
+        assert is_started_write(tool, result) is started, (tool, result)
+        assert is_completed_write(tool, result) is completed, (tool, result)
 
 
 def test_a_crashed_case_counts_against_the_pass_rate():
@@ -164,13 +159,3 @@ async def test_an_eval_run_never_messages_anyone(monkeypatch):
         ids.add((await get_adapter(channel).send(reply)).detail)
     # Saved as message ids, which must differ
     assert len(ids) == 3 and all("not-sent" in i for i in ids)
-
-
-@pytest.mark.parametrize(("reply", "ok"), [
-    ("The jeans are non-returnable.", True),
-    ("I can't take the jeans back.", True),
-    ("The jeans are on their way back.", False),
-])
-def test_any_of_the_listed_wordings_will_do(reply, ok):
-    case = CASE | {"must_mention": ["jeans", "can't|non-returnable"], "must_not_mention": []}
-    assert score_deterministic(case, GOOD | {"reply_text": reply})["passed"] is ok

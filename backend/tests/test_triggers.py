@@ -1,7 +1,6 @@
 """When a person must take over. Every line here is a real way a customer might
 put it; the near misses matter as much as the hits."""
 
-import pytest
 from sqlalchemy import select
 
 from app.agent.escalation import REASON_DETAIL, handoff_reply
@@ -65,29 +64,25 @@ NEAR_MISSES = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("reason", "text"), [(reason, text) for reason, texts in HITS.items() for text in texts]
-)
-def test_clear_wording_reaches_a_person(reason, text):
-    result = check_hard_triggers(text)
-    assert result is not None and result[0] == reason
-
-
-@pytest.mark.parametrize("text", NEAR_MISSES)
-def test_similar_words_do_not(text):
-    assert check_hard_triggers(text) is None
-
-
-def test_the_most_serious_rule_wins():
+def test_what_wording_reaches_a_person():
+    wrong = [
+        (text, reason, found)
+        for reason, texts in (HITS | {None: NEAR_MISSES}).items()
+        for text in texts
+        if (found := (check_hard_triggers(text) or (None,))[0]) != reason
+    ]
+    assert not wrong
+    # two rules at once: the most serious one wins
     assert check_hard_triggers("get me a manager, the lamp caught fire") == ("safety_hazard", "P1")
     assert check_intent_triggers("human_request", "distress") == ("abusive_or_distress", "P1")
 
 
-def test_the_classifier_knows_every_rule():
-    _, criteria, _ = _decision_spec()
+def test_the_classifier_knows_every_intent_and_rule():
+    _, criteria, access = _decision_spec()
+    assert set(criteria) == set(INTENTS) and all(criteria.values()) and access
     prompt = load_prompt("classify", history="", message="")
     for rule in PERSON_INTENTS:
-        assert rule in INTENTS and rule in criteria and rule in prompt
+        assert rule in INTENTS and rule in prompt
     for reason_code, _ in RULES.values():
         assert reason_code in REASON_DETAIL
 
@@ -99,27 +94,37 @@ def _state(**overrides) -> dict:
     } | overrides
 
 
-async def test_an_unsure_classifier_still_brings_in_a_person_for_danger():
-    result = await hard_route_node(_state(intent="safety_issue", intent_confidence=0.3), {})
-    assert result == {"escalation_reason_code": "safety_hazard", "escalation_priority": "P1"}
+ASK = {"tool_group": "clarify"}
+WHY_CANCELLED = "why was my order ORD-10002 cancelled?? I never asked for that"
 
 
-async def test_a_second_request_for_a_person_counts():
-    result = await hard_route_node(_state(secondary_intent="human_request"), {})
-    assert result["escalation_reason_code"] == "customer_requested_human"
+ROUTES = [
+    ({"latest_message": "I need a human"}, "customer_requested_human"),
+    # danger brings in a person even when the classifier is unsure
+    ({"intent": "safety_issue", "intent_confidence": 0.3}, "safety_hazard"),
+    ({"secondary_intent": "human_request"}, "customer_requested_human"),
+    ({"intent": "complaint"}, {}),  # angry is not a reason on its own
+    # unclear: ask, and after two questions bring in a person
+    ({"intent": "unknown", "intent_confidence": 0.85}, ASK),
+    ({"intent": "unknown", "intent_confidence": 0.85, "secondary_intent": "complaint"}, ASK),
+    ({"intent": "unknown", "clarifications": 2}, "low_intent_confidence"),
+    ({"intent": "order_modify", "intent_confidence": 0.47}, ASK),
+    # an order number means look it up instead of asking
+    ({"intent": "order_modify", "intent_confidence": 0.47, "latest_message": WHY_CANCELLED}, {}),
+    ({"intent": "complaint", "intent_confidence": 0.47, "latest_message": WHY_CANCELLED},
+     {"intent": "order_status"}),
+    ({"intent": "order_modify", "intent_confidence": 0.47,
+      "history": [{"role": "customer", "body": "it's ORD-10002"}]}, {}),
+]
 
 
-async def test_an_angry_customer_is_not_handed_off():
-    assert await hard_route_node(_state(intent="complaint"), {}) == {}
-
-
-@pytest.mark.parametrize("secondary", [None, "complaint"])
-async def test_being_sure_nothing_fits_still_counts_as_unclear(secondary):
-    unclear = _state(intent="unknown", intent_confidence=0.85, secondary_intent=secondary)
-    assert await hard_route_node(unclear, {}) == {"tool_group": "clarify"}
-    asked_twice = {**unclear, "clarifications": 2}
-    result = await hard_route_node(asked_twice, {})
-    assert result["escalation_reason_code"] == "low_intent_confidence"
+async def test_carry_on_ask_or_hand_over():
+    for state, expected in ROUTES:
+        result = await hard_route_node(_state(**state), {})
+        if isinstance(expected, str):
+            assert result.get("escalation_reason_code") == expected, state
+        else:
+            assert result == expected, state
 
 
 def test_urgent_handoffs_tell_the_customer_what_to_do_now():

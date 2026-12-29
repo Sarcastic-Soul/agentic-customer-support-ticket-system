@@ -48,15 +48,7 @@ async def _outbound(session, conversation_id):
     ).scalars().all()
 
 
-@pytest.mark.parametrize("text", ["hello there", "I want to talk to a human please"])
-async def test_nothing_is_sent_before_the_run_is_saved(session, adapter, monkeypatch, text):
-    """Both ways a run can talk to the customer: a reply and a handoff note."""
-    message, thread = await _inbound(session, text)
-    ticket = (
-        await session.execute(
-            select(Ticket).where(Ticket.conversation_id == message.conversation_id)
-        )
-    ).scalar_one()
+async def test_nothing_is_sent_before_the_run_is_saved(session, adapter, monkeypatch):
     events = []
 
     async def commit():
@@ -67,15 +59,24 @@ async def test_nothing_is_sent_before_the_run_is_saved(session, adapter, monkeyp
         events.append("send")
         return DeliveryReceipt(ok=True)
 
-    monkeypatch.setattr(session, "commit", commit)
     adapter.send.side_effect = send
-    await run_agent(
-        session, ticket_id=ticket.id, conversation_id=message.conversation_id,
-        customer_id=ticket.customer_id, channel="web", external_thread_id=thread,
-        message_id=message.id, latest_message=message.body,
-    )
-    assert events.count("send") == 1
-    assert events[0] == "save"
+    # both ways a run can talk to the customer: a reply and a handoff note
+    for text in ("hello there", "I want to talk to a human please"):
+        message, thread = await _inbound(session, text)
+        ticket = (
+            await session.execute(
+                select(Ticket).where(Ticket.conversation_id == message.conversation_id)
+            )
+        ).scalar_one()
+        events.clear()
+        with monkeypatch.context() as m:
+            m.setattr(session, "commit", commit)
+            await run_agent(
+                session, ticket_id=ticket.id, conversation_id=message.conversation_id,
+                customer_id=ticket.customer_id, channel="web", external_thread_id=thread,
+                message_id=message.id, latest_message=message.body,
+            )
+        assert events.count("send") == 1 and events[0] == "save", text
 
 
 async def test_a_failed_send_stays_pending_and_the_next_try_sends_it(session, adapter):
@@ -152,11 +153,9 @@ async def test_one_run_per_conversation_but_others_carry_on():
     assert most_at_once["all"] == 2
     assert len(order) == 3
 
-
-async def test_the_lock_is_freed_when_a_run_blows_up():
-    conversation = uuid.uuid4().int % 10**9
+    # and a run that blows up lets the next one in
     with pytest.raises(RuntimeError):
-        async with conversation_lock(conversation):
+        async with conversation_lock(base):
             raise RuntimeError("boom")
-    async with asyncio.timeout(2), conversation_lock(conversation):
+    async with asyncio.timeout(2), conversation_lock(base):
         pass

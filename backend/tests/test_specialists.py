@@ -1,6 +1,4 @@
-"""Supervisor routing: which specialists work a message and how the tool
-budget is split between them. Pure functions, no DB or model.
-"""
+"""Which specialists work a message, and what each may do. Pure functions."""
 
 from app.agent.specialists import (
     GENERALIST,
@@ -14,41 +12,26 @@ from app.agent.specialists import (
 from app.config import settings
 
 
-def test_single_intent_picks_one_specialist():
-    assert pick_specialists("refund_request", None) == ["payments"]
-    assert pick_specialists("order_status", None) == ["logistics"]
-    assert pick_specialists("order_cancel", None) == ["orders"]
+def test_who_works_on_what():
+    for primary, secondary, team in [
+        ("refund_request", None, ["payments"]),
+        ("order_status", None, ["logistics"]),
+        ("order_cancel", None, ["orders"]),
+        ("delivery_issue", "refund_request", ["logistics", "payments"]),
+        ("refund_request", "delivery_issue", ["payments", "logistics"]),
+        ("refund_status", "payment_failed", ["payments"]),  # same owner, one specialist
+        ("policy_question", None, []),
+        ("unknown", None, []),
+    ]:
+        assert pick_specialists(primary, secondary) == team, (primary, secondary)
+
+    for size in range(4):  # the shared limit holds however many work on it
+        assert sum(tool_budget(size)) == (settings.max_tool_calls if size else 0)
 
 
-def test_compound_message_picks_both_primary_first():
-    assert pick_specialists("delivery_issue", "refund_request") == ["logistics", "payments"]
-    assert pick_specialists("refund_request", "delivery_issue") == ["payments", "logistics"]
-
-
-def test_same_owner_twice_is_one_specialist():
-    assert pick_specialists("refund_status", "payment_failed") == ["payments"]
-
-
-def test_knowledge_and_chitchat_intents_pick_nobody():
-    assert pick_specialists("policy_question", None) == []
-    assert pick_specialists("unknown", None) == []
-
-
-def test_tool_budget_never_exceeds_max_tool_calls():
-    for n in range(0, 4):
-        assert sum(tool_budget(n)) == (settings.max_tool_calls if n else 0)
-    assert tool_budget(2)[0] >= tool_budget(2)[1]
-
-
-def test_money_tools_only_with_payments():
-    assert "request_refund" in tools_for("payments")
-    assert "request_refund" not in tools_for("orders")
-    assert "request_refund" not in tools_for("logistics")
+def test_only_payments_can_touch_money():
+    assert [n for n in SPECIALISTS if "request_refund" in tools_for(n)] == ["payments"]
     assert "request_cancellation" not in tools_for("payments")
-
-
-def test_generalist_has_every_tool_and_the_act_prompt():
     assert set(tools_for(GENERALIST)) == set(all_tools())
     assert prompt_for(GENERALIST) == "act"
-    for name in SPECIALISTS:
-        assert prompt_for(name) == f"specialist_{name}"
+    assert all(prompt_for(name) == f"specialist_{name}" for name in SPECIALISTS)

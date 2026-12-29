@@ -1,15 +1,4 @@
-"""Runs against LLM_PROVIDER=stub (real keys live in .env, but this test
-must stay free/fast/deterministic - see tests/test_llm_registry.py). The
-stub's structured-output synthesis defaults to the "happy path" (confidence
-0.95, all verdict booleans True - see app/llm/stub.py) so a plain message
-runs the full classify -> plan -> retrieve -> act -> answer -> verify ->
-respond path without spuriously escalating. A stub-classified intent always
-lands outside the known INTENTS list and normalizes to "unknown", which
-plan_node maps to tool_group "none" (chitchat) - no retrieval, no tools, a
-plain conversational reply. The real classify/plan/retrieve/act/answer/verify
-behaviour against live Gemini/Groq, including a genuine escalation, was
-verified manually.
-"""
+"""One message through the whole worker job, with the offline model."""
 
 from sqlalchemy import select
 

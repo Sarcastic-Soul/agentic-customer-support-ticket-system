@@ -53,98 +53,47 @@ async def _make_thread(session, *, thread_id: str, subject: str | None) -> Conve
     return conversation
 
 
-async def test_send_uses_customer_identity_as_recipient_not_thread_id(session):
-    # The real bug: external_thread_id is a Message-ID, not an address.
-    conversation = await _make_thread(
-        session, thread_id="thread-1-msgid@mail.example.com", subject="Order ORD-10432 missing"
-    )
-
-    with patch("app.channels.email.async_session_factory") as mock_factory:
-        mock_factory.return_value.__aenter__.return_value = session
+async def test_a_reply_goes_to_the_customer_in_the_same_thread(session):
+    """external_thread_id is a Message-ID. It was once used as the To: address."""
+    with patch("app.channels.email.async_session_factory") as factory:
+        factory.return_value.__aenter__.return_value = session
         adapter = EmailAdapter()
-        with patch.object(adapter, "_send_sync") as mock_send:
-            await adapter.send(
-                OutboundMessage(
-                    channel="email",
-                    external_thread_id=conversation.external_thread_id,
-                    text="Your order is on its way.",
+        for thread, subject, sent_subject in [
+            ("one@mail.example.com", "Order missing", "Re: Order missing"),
+            ("two@mail.example.com", "Re: Order missing", "Re: Order missing"),
+        ]:
+            await _make_thread(session, thread_id=thread, subject=subject)
+            with patch.object(adapter, "_send_sync") as smtp:
+                await adapter.send(
+                    OutboundMessage(channel="email", external_thread_id=thread, text="On its way.")
                 )
-            )
+            mail = smtp.call_args.args[0]
+            assert mail["To"] == f"{thread.replace('@', '-at-')}@example.com"
+            assert mail["Subject"] == sent_subject
+            assert mail["In-Reply-To"] == f"<{thread}-msg1>"
 
-    sent_msg = mock_send.call_args.args[0]
-    assert sent_msg["To"] == "thread-1-msgid-at-mail.example.com@example.com"
-    assert sent_msg["To"] != conversation.external_thread_id
-    assert sent_msg["Subject"] == "Re: Order ORD-10432 missing"
-    assert sent_msg["In-Reply-To"] == "<thread-1-msgid@mail.example.com-msg1>"
-
-
-async def test_send_fails_gracefully_with_no_recipient_on_file(session):
-    with patch("app.channels.email.async_session_factory") as mock_factory:
-        mock_factory.return_value.__aenter__.return_value = session
-        adapter = EmailAdapter()
-        with patch.object(adapter, "_send_sync") as mock_send:
+        with patch.object(adapter, "_send_sync") as smtp:
             receipt = await adapter.send(
-                OutboundMessage(
-                    channel="email", external_thread_id="never-seen-thread", text="hi"
-                )
+                OutboundMessage(channel="email", external_thread_id="never-seen", text="hi")
             )
-
-    assert receipt.ok is False
-    mock_send.assert_not_called()
+        assert not receipt.ok and not smtp.called
 
 
-async def test_send_does_not_double_prefix_re_subject(session):
-    await _make_thread(session, thread_id="thread-2", subject="Re: already prefixed")
-
-    with patch("app.channels.email.async_session_factory") as mock_factory:
-        mock_factory.return_value.__aenter__.return_value = session
-        adapter = EmailAdapter()
-        with patch.object(adapter, "_send_sync"):
-            await adapter.send(
-                OutboundMessage(channel="email", external_thread_id="thread-2", text="hi")
-            )
-            sent_msg = adapter._send_sync.call_args.args[0]
-
-    assert sent_msg["Subject"] == "Re: already prefixed"
-
-
-async def test_send_failure_is_caught_and_returns_not_ok():
+async def test_sending_reports_what_happened(monkeypatch):
+    reply = OutboundMessage(channel="email", external_thread_id="x", text="hi")
     adapter = EmailAdapter()
-    with patch.object(
-        adapter, "_reply_context", return_value=("customer@example.com", None, "Subject")
-    ):
+
+    def delivered(mail):
+        mail["Message-ID"] = "<generated-id@example.com>"
+
+    with patch.object(adapter, "_reply_context", return_value=("a@example.com", None, "Subject")):
+        with patch.object(adapter, "_send_sync", side_effect=delivered):
+            receipt = await adapter.send(reply)
+            assert receipt.ok and receipt.detail == "generated-id@example.com"
         with patch.object(adapter, "_send_sync", side_effect=RuntimeError("SMTP down")):
-            receipt = await adapter.send(
-                OutboundMessage(channel="email", external_thread_id="x", text="hi")
-            )
+            assert not (await adapter.send(reply)).ok
 
-    assert receipt.ok is False
-
-
-async def test_send_success_returns_message_id():
-    adapter = EmailAdapter()
-
-    def fake_send_sync(msg):
-        msg["Message-ID"] = "<generated-id@example.com>"
-
-    with patch.object(
-        adapter, "_reply_context", return_value=("customer@example.com", None, "Subject")
-    ):
-        with patch.object(adapter, "_send_sync", side_effect=fake_send_sync):
-            receipt = await adapter.send(
-                OutboundMessage(channel="email", external_thread_id="x", text="hi")
-            )
-
-    assert receipt.ok is True
-    assert receipt.detail == "generated-id@example.com"
-
-
-async def test_no_account_means_no_login(monkeypatch):
     monkeypatch.setattr("app.channels.email.settings.support_email", "")
-    adapter = EmailAdapter()
-    with patch.object(adapter, "_send_sync") as mock_send:
-        receipt = await adapter.send(
-            OutboundMessage(channel="email", external_thread_id="x", text="hi")
-        )
-    mock_send.assert_not_called()
-    assert not receipt.ok and "not set up" in receipt.detail
+    with patch.object(adapter, "_send_sync") as smtp:
+        receipt = await adapter.send(reply)
+    assert not smtp.called and not receipt.ok and "not set up" in receipt.detail

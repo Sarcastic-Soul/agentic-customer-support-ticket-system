@@ -4,8 +4,10 @@ import uuid
 
 import pytest
 import pytest_asyncio
+from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
+from starlette.websockets import WebSocketDisconnect
 
 from app.config import Settings
 from app.core.auth import create_access_token
@@ -46,6 +48,9 @@ async def test_no_cookie_means_no_data(client):
         assert response.status_code == 401
     upload = await client.post("/channels/voice/upload", files={"file": b"x"})
     assert upload.status_code == 401
+    # an internal search tool, for staff only
+    search = await client.post("/api/kb/search", json={"query": "returns"})
+    assert search.status_code in (401, 403)
 
 
 async def test_each_customer_sees_only_their_own_messages(client, session):
@@ -91,11 +96,6 @@ async def test_forged_and_mixed_up_tokens_are_refused(client, session):
     assert (await client.get("/api/customer/tickets")).status_code == 401
 
 
-async def test_kb_debug_search_needs_a_staff_login(client):
-    response = await client.post("/api/kb/search", json={"query": "returns"})
-    assert response.status_code in (401, 403)
-
-
 async def test_simulators_and_codeless_login_are_dev_only(monkeypatch):
     monkeypatch.setattr("app.config.settings.env", "prod")
     async with AsyncClient(
@@ -114,16 +114,12 @@ def test_the_default_secret_is_refused_outside_dev():
     assert not Settings(env="prod", secret_key="something-private").is_dev
 
 
-@pytest.mark.parametrize("cookie", [None, "not-a-token"])
-def test_chat_socket_closes_without_a_session(cookie):
-    from fastapi.testclient import TestClient
-    from starlette.websockets import WebSocketDisconnect
-
-    cookies = {COOKIE_NAME: cookie} if cookie else {}
-    with (
-        TestClient(create_app(), cookies=cookies) as client,
-        client.websocket_connect("/channels/web/ws?session_id=meera@example.com") as ws,
-        pytest.raises(WebSocketDisconnect) as closed,
-    ):
-        ws.receive_text()
-    assert closed.value.code == 4401
+def test_chat_socket_closes_without_a_session():
+    for cookies in ({}, {COOKIE_NAME: "not-a-token"}):
+        with (
+            TestClient(create_app(), cookies=cookies) as client,
+            client.websocket_connect("/channels/web/ws?session_id=meera@example.com") as ws,
+            pytest.raises(WebSocketDisconnect) as closed,
+        ):
+            ws.receive_text()
+        assert closed.value.code == 4401

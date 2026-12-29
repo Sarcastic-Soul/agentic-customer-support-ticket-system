@@ -101,12 +101,7 @@ async def test_sample_customers_use_orders_that_exist(client, session):
         assert login.json()["created"] is False
 
 
-async def test_no_sample_customers_before_seeding(client, session, monkeypatch):
-    monkeypatch.setattr("app.api.demo.SAMPLES", {_new_email(): lambda *a, **k: ("", [])})
-    assert (await client.get("/api/demo/customers")).json() == []
-
-
-async def test_used_up_orders_are_not_suggested(client, session):
+async def test_used_up_orders_are_not_suggested(client, session, monkeypatch):
     """After the double charge is gone, nobody is told to complain about it."""
     before = (await client.get("/api/demo/customers")).json()[0]
     assert before["messages"][0]["label"] == "Charged twice"
@@ -126,10 +121,9 @@ async def test_used_up_orders_are_not_suggested(client, session):
     after = (await client.get("/api/demo/customers")).json()[0]
     assert "Charged twice" not in [m["label"] for m in after["messages"]]
 
-
-async def test_trace_and_restart_need_a_signed_in_customer(client):
-    assert (await client.get("/api/demo/trace", params={"customer_id": 1})).status_code == 401
-    assert (await client.post("/api/demo/new-conversation")).status_code == 401
+    # and before `make seed` there is nobody to suggest
+    monkeypatch.setattr("app.api.demo.SAMPLES", {_new_email(): lambda *a, **k: ("", [])})
+    assert (await client.get("/api/demo/customers")).json() == []
 
 
 async def test_trace_shows_only_the_signed_in_customers_runs(client, session):
@@ -151,7 +145,9 @@ async def test_trace_shows_only_the_signed_in_customers_runs(client, session):
     assert calls[0]["deny_reason"] == "return_window_closed"
 
 
-async def test_trace_is_empty_before_the_first_message(client):
+async def test_trace_needs_a_login_and_starts_empty(client):
+    assert (await client.get("/api/demo/trace", params={"customer_id": 1})).status_code == 401
+    assert (await client.post("/api/demo/new-conversation")).status_code == 401
     await _login(client, _new_email())
     assert (await client.get("/api/demo/trace")).json() == {
         "ticket_reference": None, "ticket_status": None, "handoff": None, "refunds": [], "runs": [],

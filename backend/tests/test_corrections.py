@@ -7,7 +7,6 @@ import uuid
 from pathlib import Path
 
 import httpx
-import pytest
 import pytest_asyncio
 from sqlalchemy import select
 
@@ -87,20 +86,22 @@ async def test_a_wrong_answer_becomes_a_case_the_wrong_reply_fails(session, clie
     assert score_deterministic(case, run | {"reply_text": "It is in transit."})["passed"]
 
 
-@pytest.mark.parametrize("checks", [
-    {},
-    {"must_say": ["delivered"]},
-    {"must_not_say": ["cancelled"]},
-])
-async def test_checks_the_wrong_reply_would_pass_are_refused(session, client, checks):
-    _, messages = await _chat(
-        session, await _customer_with_orders(session),
-        ("customer", "where is it"), ("assistant", "It was delivered."),
+async def test_a_correction_that_cannot_work_is_refused(session, client):
+    _, [question, answer, by_person] = await _chat(
+        session, await _customer_with_orders(session), ("customer", "where is it"),
+        ("assistant", "It was delivered."), ("human_agent", "hello"),
     )
-    response = await client.post(
-        URL, json={"message_id": messages[1].id, "problem": "wrong_answer"} | checks
-    )
-    assert response.status_code == 422
+    # checks the wrong reply would pass
+    for checks in ({}, {"must_say": ["delivered"]}, {"must_not_say": ["cancelled"]}):
+        body = {"message_id": answer.id, "problem": "wrong_answer"} | checks
+        assert (await client.post(URL, json=body)).status_code == 422, checks
+    # only the AI's replies can be corrected
+    for message in (question, by_person):
+        body = {"message_id": message.id, "problem": "should_have_handed_off"}
+        assert (await client.post(URL, json=body)).status_code == 404
+
+    app.dependency_overrides.pop(get_current_agent)
+    assert (await client.get(URL)).status_code in (401, 403)  # staff only
 
 
 async def test_a_missed_handoff_expects_a_person(session, client):
@@ -133,23 +134,6 @@ async def test_saving_again_replaces_and_a_visitor_stays_anonymous(session, clie
     assert saved[0].eval_case["customer_id"] is None
     listed = (await client.get(URL, params={"ticket_id": ticket.id})).json()
     assert [c["message_id"] for c in listed] == [messages[1].id]
-
-
-async def test_only_ai_replies_can_be_corrected(session, client):
-    _, messages = await _chat(
-        session, await _customer_with_orders(session), ("customer", "hi"), ("human_agent", "hello"),
-    )
-    for message in messages:
-        response = await client.post(
-            URL, json={"message_id": message.id, "problem": "should_have_handed_off"}
-        )
-        assert response.status_code == 404
-
-
-async def test_corrections_need_a_staff_login():
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as anonymous:
-        assert (await anonymous.get(URL)).status_code in (401, 403)
 
 
 def test_export_keeps_old_cases_and_replaces_changed_ones():

@@ -12,112 +12,47 @@ from app.ingress.pipeline import ingest_message
 from app.models import AgentStep, Ticket
 
 
-def test_redact_pii_masks_card_number():
-    text = "please charge my card 4111 1111 1111 1111 for the difference"
-    redacted = redact_pii(text)
-    assert "4111" not in redacted
-    assert "[REDACTED_CARD]" in redacted
+def test_personal_details_are_masked():
+    for text, secret, label in [
+        ("charge my card 4111 1111 1111 1111 please", "4111", "CARD"),
+        ("card number is 4111111111111111 thanks", "4111", "CARD"),
+        ("my OTP is 583920, please use it", "583920", "CODE"),
+        ("verification code: 4821 was just sent", "4821", "CODE"),
+        ("reach me at priya.s@gmail.com", "priya.s", "EMAIL"),
+        ("reach me on 9876543210", "9876543210", "PHONE"),
+        ("Hi I am Priya Sharma and my parcel is late", "Priya", "NAME"),
+        ("mera naam Rohan Sharma hai, order kab aayega", "Rohan", "NAME"),
+        ("my PAN is ABCDE1234F", "ABCDE1234F", ""),
+    ]:
+        masked = redact_pii(text)
+        assert secret not in masked, text
+        assert f"[REDACTED_{label}" in masked, text
 
 
-def test_redact_pii_masks_card_number_no_spaces():
-    redacted = redact_pii("card number is 4111111111111111 thanks")
-    assert "4111111111111111" not in redacted
-    assert "[REDACTED_CARD]" in redacted
+def test_what_the_agent_needs_is_left_alone():
+    for text in [
+        "where is my order ORD-10432, placed last week",
+        "ORD-10432 and TXN-5521 - do you ship to Singapore?",
+        "I was charged 4200 for this order, that seems wrong",
+        "hi, when will my refund arrive",
+        "bot se nahi, kisi insaan se baat karao please",  # Hindi words are not names
+        "mera refund kab aayega, bahut din ho gaye",
+        "",
+        None,
+    ]:
+        assert redact_pii(text) == text
+    address = redact_pii("please change it to 123 Elm Street, Suite 641, Austin")
+    assert "Elm Street" in address and "Suite 641" in address
 
 
-def test_redact_pii_masks_otp_near_keyword():
-    redacted = redact_pii("my OTP is 583920, please use it to verify")
-    assert "583920" not in redacted
-    assert "[REDACTED_CODE]" in redacted
-
-
-def test_redact_pii_masks_verification_code_phrasing():
-    redacted = redact_pii("verification code: 4821 was just sent to me")
-    assert "4821" not in redacted
-    assert "[REDACTED_CODE]" in redacted
-
-
-def test_redact_pii_does_not_touch_order_numbers():
-    # The exact false-positive this regex must avoid - order numbers are
-    # something the agent genuinely needs to read out of the message to
-    # call get_order/track_shipment correctly.
-    redacted = redact_pii("where is my order ORD-10432, placed last week")
-    assert "ORD-10432" in redacted
-
-
-def test_redact_pii_does_not_touch_bare_amounts():
-    redacted = redact_pii("I was charged 4200 for this order, that seems wrong")
-    assert "4200" in redacted
-
-
-def test_redact_pii_passes_through_clean_text():
-    text = "hi, when will my refund arrive"
-    assert redact_pii(text) == text
-
-
-def test_redact_pii_handles_empty_and_none():
-    assert redact_pii("") == ""
-    assert redact_pii(None) is None
-
-
-# Presidio layer (settings.pii_engine == "presidio", the default).
-
-
-def test_redact_pii_masks_email_and_phone():
-    redacted = redact_pii("reach me at priya.s@gmail.com or 9876543210")
-    assert "priya.s@gmail.com" not in redacted
-    assert "9876543210" not in redacted
-    assert "[REDACTED_EMAIL]" in redacted
-    assert "[REDACTED_PHONE]" in redacted
-
-
-def test_redact_pii_masks_person_name():
-    redacted = redact_pii("Hi I am Priya Sharma and my parcel is late")
-    assert "Priya Sharma" not in redacted
-    assert "[REDACTED_NAME]" in redacted
-
-
-def test_redact_pii_masks_pan_number():
-    redacted = redact_pii("my PAN is ABCDE1234F")
-    assert "ABCDE1234F" not in redacted
-
-
-def test_redact_pii_keeps_references_and_places():
-    # Tools need order/transaction refs verbatim; "do you ship to X" needs X.
-    text = "ORD-10432 and TXN-5521 - do you ship to Singapore?"
-    assert redact_pii(text) == text
-
-
-def test_redact_pii_falls_back_to_regex_when_presidio_breaks(monkeypatch):
-    import app.core.pii as pii
-
+def test_cards_are_still_masked_when_presidio_breaks(monkeypatch):
     def boom():
         raise RuntimeError("model missing")
 
-    monkeypatch.setattr(pii, "_analyzer", boom)
-    monkeypatch.setattr(pii, "_presidio_failed", False)
-    redacted = redact_pii("card 4111111111111111, I am Priya Sharma")
-    assert "[REDACTED_CARD]" in redacted
-    assert "Priya Sharma" in redacted
-
-
-async def test_ingest_message_stores_redacted_body(session):
-    message = await ingest_message(
-        session,
-        channel="web",
-        external_thread_id="pii-test-session",
-        sender_external_id="pii-test-session",
-        text="my card is 4111 1111 1111 1111, please refund it there",
-        external_message_id="pii-test-1",
-        raw_payload={},
-    )
-    await session.flush()
-
-    assert message.body_redacted is not None
-    assert "4111" not in message.body_redacted
-    # the raw body is preserved for audit - only the redacted copy is what
-    # prompt-building reads
-    assert "4111" in message.body
+    monkeypatch.setattr("app.core.pii._analyzer", boom)
+    monkeypatch.setattr("app.core.pii._presidio_failed", False)
+    masked = redact_pii("card 4111111111111111, I am Priya Sharma")
+    assert "[REDACTED_CARD]" in masked and "Priya Sharma" in masked
 
 
 async def test_card_number_never_reaches_a_recorded_prompt(session, monkeypatch):
@@ -140,6 +75,8 @@ async def test_card_number_never_reaches_a_recorded_prompt(session, monkeypatch)
         raw_payload={},
     )
     await session.flush()
+    # The original is kept for the record; only the masked copy is used in prompts
+    assert "4111" in message.body and "4111" not in message.body_redacted
 
     ticket = (
         await session.execute(
@@ -202,18 +139,3 @@ async def test_card_number_never_reaches_a_recorded_prompt(session, monkeypatch)
     ).scalars().all()
     for step in steps:
         assert "4111 1111 1111 1111" not in step.prompt
-
-
-def test_redact_pii_keeps_street_names_and_unit_words_in_addresses():
-    text = "please change it to 123 Elm Street, Suite 641, Austin"
-    out = redact_pii(text)
-    assert "Elm Street" in out and "Suite 641" in out
-
-
-def test_redact_pii_does_not_take_hindi_words_for_names():
-    for text in (
-        "bot se nahi, kisi insaan se baat karao please",
-        "mera refund kab aayega, bahut din ho gaye",
-    ):
-        assert redact_pii(text) == text
-    assert "Rohan" not in redact_pii("mera naam Rohan Sharma hai, order kab aayega")

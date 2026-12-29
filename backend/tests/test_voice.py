@@ -13,77 +13,43 @@ from app.channels.voice import VoiceAdapter
 from app.voice.stt import TranscriptionError
 
 
-async def test_parse_transcribes_audio_into_text(monkeypatch):
-    monkeypatch.setattr(
-        "app.channels.voice.transcribe", AsyncMock(return_value="where is my order")
-    )
+async def test_a_recording_becomes_text_or_says_it_failed(monkeypatch):
+    recording = {"session_id": "sess-1", "audio_bytes": b"fake", "content_type": "audio/webm"}
     adapter = VoiceAdapter(redis=AsyncMock())
-
-    inbound = await adapter.parse(
-        {"session_id": "sess-1", "audio_bytes": b"fake", "content_type": "audio/webm"}
+    monkeypatch.setattr("app.channels.voice.transcribe", AsyncMock(return_value="where is it"))
+    inbound = await adapter.parse(recording)
+    assert (inbound.channel, inbound.external_thread_id, inbound.sender_external_id) == (
+        "voice", "sess-1", "sess-1",
     )
+    assert inbound.text == "where is it"
 
-    assert inbound.channel == "voice"
-    assert inbound.external_thread_id == "sess-1"
-    assert inbound.sender_external_id == "sess-1"
-    assert inbound.text == "where is my order"
-
-
-async def test_parse_propagates_transcription_failure(monkeypatch):
-    monkeypatch.setattr(
-        "app.channels.voice.transcribe",
-        AsyncMock(side_effect=TranscriptionError("empty audio")),
-    )
-    adapter = VoiceAdapter(redis=AsyncMock())
-
+    failure = AsyncMock(side_effect=TranscriptionError("empty audio"))
+    monkeypatch.setattr("app.channels.voice.transcribe", failure)
     with pytest.raises(TranscriptionError):
-        await adapter.parse(
-            {"session_id": "sess-1", "audio_bytes": b"", "content_type": "audio/webm"}
-        )
+        await adapter.parse(recording)
 
 
-async def test_send_publishes_to_the_same_ws_channel_web_uses():
+async def test_the_reply_goes_to_the_open_chat_window():
     redis = AsyncMock()
     adapter = VoiceAdapter(redis=redis)
-
     receipt = await adapter.send(
         OutboundMessage(channel="voice", external_thread_id="sess-1", text="hi")
     )
-
-    assert receipt.ok is True
-    redis.publish.assert_called_once()
-    channel_name = redis.publish.call_args.args[0]
-    assert channel_name == "ws:web:sess-1"
+    assert receipt.ok and redis.publish.call_args.args[0] == "ws:web:sess-1"
+    assert not adapter.style().markdown and adapter.style().max_length <= 400
 
 
-def test_style_is_short_plain_and_no_markdown():
-    style = VoiceAdapter(redis=AsyncMock()).style()
-    assert style.markdown is False
-    assert style.max_length <= 400
+def test_replies_are_cleaned_up_for_the_channel():
+    link = "See **our policy** [here](https://example.com/policy) for details."
+    assert format_for_style(link, ResponseStyle(max_length=500, markdown=True)) == link
+    assert format_for_style(link, ResponseStyle(max_length=500, markdown=False)) == (
+        "See our policy here for details."
+    )
+    long = format_for_style("a" * 50, ResponseStyle(max_length=20, markdown=True))
+    assert len(long) == 20 and long.endswith("\u2026")
 
-
-def test_format_for_style_strips_markdown_and_urls_when_disallowed():
-    style = ResponseStyle(max_length=1000, markdown=False)
-    text = "See **our policy** [here](https://example.com/policy) for details."
-
-    formatted = format_for_style(text, style)
-
-    assert "**" not in formatted
-    assert "http" not in formatted
-    assert "here" in formatted  # link label kept, URL dropped
-
-
-def test_format_for_style_leaves_markdown_untouched_when_allowed():
-    style = ResponseStyle(max_length=1000, markdown=True)
-    text = "See **our policy** [here](https://example.com/policy)."
-
-    assert format_for_style(text, style) == text
-
-
-@pytest.mark.parametrize("markdown", [True, False])
-@pytest.mark.parametrize(
-    ("draft", "sent"),
-    [
+    # source marks are for the checker, never for the customer
+    for draft, sent in [
         ("Refunds take 5-7 days [1]. It starts in 24 hours [1, 3].",
          "Refunds take 5-7 days. It starts in 24 hours."),
         ("I couldn't find any orders [list_recent_orders]. Which one is it?",
@@ -91,21 +57,10 @@ def test_format_for_style_leaves_markdown_untouched_when_allowed():
         ("No orders in our records [orders: []]. Which one is it?",
          "No orders in our records. Which one is it?"),
         ("Your order [ORD-10004] has shipped.", "Your order [ORD-10004] has shipped."),
-    ],
-)
-def test_source_marks_never_reach_a_customer(draft, sent, markdown):
-    style = ResponseStyle(max_length=500, markdown=markdown)
-    assert format_for_style(draft, style) == sent
-
-
-def test_format_for_style_truncates_to_max_length():
-    style = ResponseStyle(max_length=20, markdown=True)
-    text = "a" * 50
-
-    formatted = format_for_style(text, style)
-
-    assert len(formatted) == 20
-    assert formatted.endswith("…")
+    ]:
+        for markdown in (True, False):
+            style = ResponseStyle(max_length=500, markdown=markdown)
+            assert format_for_style(draft, style) == sent
 
 
 async def test_voice_upload_joins_the_web_chat_customer_and_conversation(session, monkeypatch):

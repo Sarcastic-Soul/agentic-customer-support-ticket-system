@@ -1,13 +1,10 @@
-"""Tests run against LLM_PROVIDER=stub, not real APIs - deterministic, free,
-and fast. The fallback-on-failure and structured-output-parsing-error paths
-are exercised directly against the registry's retry loop rather than by
-actually breaking a live provider (that was verified manually, and isn't
-worth re-running on every test pass).
-"""
+"""Which model answers, and what happens when one fails or runs out of quota.
+No real API is called."""
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
+from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 
 from app.llm.registry import (
@@ -15,15 +12,15 @@ from app.llm.registry import (
     LLMClient,
     _RateLimiter,
     _structured_options,
+    _usable_candidates,
+    parse_route,
 )
 from app.llm.roles import LLMRole
 
 
 @pytest.fixture(autouse=True)
 def _no_role_routes(monkeypatch):
-    """These tests exercise the default provider/fallback pair. The real .env
-    may set ROUTE_<ROLE>, which would replace that pair - clear them here.
-    Routes have their own tests in test_decision_classify.py."""
+    """The real .env may set ROUTE_<ROLE>, which replaces the default pair."""
     from app.llm.registry import settings
 
     for role in LLMRole:
@@ -63,231 +60,118 @@ def _patch_clock(monkeypatch) -> FakeClock:
     return clock
 
 
-async def test_stub_plain_text(monkeypatch):
-    # Real keys are configured in .env (LLM_PROVIDER=gemini) - force stub
-    # explicitly so this test stays free, fast and deterministic rather than
-    # silently hitting the live API.
-    monkeypatch.setattr("app.llm.registry.settings.llm_provider", "stub")
-    client = LLMClient(LLMRole.classify)
-    outcome = await client.ainvoke("anything")
-    assert outcome.provider == "stub"
-    assert outcome.text
-    assert outcome.structured is None
+@pytest.fixture
+def providers(monkeypatch):
+    """Gemini first, Groq second. Set providers.fail[name] to break one;
+    providers.calls lists who was asked, providers.paced who was slowed down."""
 
+    class Providers:
+        fail: dict[str, Exception] = {}
+        calls: list[str] = []
+        paced: list[str] = []
 
-async def test_stub_structured_output(monkeypatch):
-    monkeypatch.setattr("app.llm.registry.settings.llm_provider", "stub")
-    client = LLMClient(LLMRole.classify)
-    outcome = await client.ainvoke("anything", structured=Classification)
-    assert isinstance(outcome.structured, Classification)
-    assert outcome.structured.intent == "stub"
-    assert outcome.structured.confidence == 0.95
+    state = Providers()
+    state.fail, state.calls, state.paced = {}, [], []
 
-
-async def test_falls_back_to_second_provider_after_primary_fails(monkeypatch):
-    monkeypatch.setattr("app.llm.registry.settings.llm_provider", "gemini")
-    monkeypatch.setattr("app.llm.registry.settings.llm_fallback_provider", "groq")
-    monkeypatch.setattr("app.llm.registry.settings.llm_max_retries", 1)
-
-    client = LLMClient(LLMRole.classify)
-    assert client._candidates[0][0] == "gemini"
-    assert client._candidates[1][0] == "groq"
-
-    calls = []
-
-    def fake_build(provider, model):
-        calls.append(provider)
-        if provider == "gemini":
-            raise RuntimeError("simulated primary provider failure")
-        mock = AsyncMock()
-        mock.ainvoke.return_value.content = "pong"
-        mock.ainvoke.return_value.usage_metadata = {"input_tokens": 1, "output_tokens": 1}
-        return mock
-
-    with patch("app.llm.registry._build_model", side_effect=fake_build):
-        outcome = await client.ainvoke("anything")
-
-    assert calls == ["gemini", "groq"]
-    assert outcome.provider == "groq"
-    assert outcome.text == "pong"
-
-
-async def test_quota_exhaustion_skips_remaining_retries_and_falls_back(monkeypatch):
-    # Real bug found live-testing Stage 5 against a genuinely exhausted free
-    # tier: without this, a 429 gets retried llm_max_retries times (with
-    # backoff sleeps) before falling back, even though a quota error will
-    # not clear in the seconds this request has to live. One reply took
-    # 235s before this fix.
-    monkeypatch.setattr("app.llm.registry.settings.llm_provider", "gemini")
-    monkeypatch.setattr("app.llm.registry.settings.llm_fallback_provider", "groq")
-    monkeypatch.setattr("app.llm.registry.settings.llm_max_retries", 3)
-
-    client = LLMClient(LLMRole.classify)
-    gemini_attempts = 0
-
-    def fake_build(provider, model):
-        nonlocal gemini_attempts
-        if provider == "gemini":
-            gemini_attempts += 1
-            raise RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded, retry in 49s")
-        mock = AsyncMock()
-        mock.ainvoke.return_value.content = "pong"
-        mock.ainvoke.return_value.usage_metadata = {"input_tokens": 1, "output_tokens": 1}
-        return mock
-
-    with patch("app.llm.registry._build_model", side_effect=fake_build):
-        outcome = await client.ainvoke("anything")
-
-    assert gemini_attempts == 1  # not llm_max_retries (3) - quota errors don't get retried
-    assert outcome.provider == "groq"
-
-
-async def test_raises_when_every_provider_fails(monkeypatch):
-    monkeypatch.setattr("app.llm.registry.settings.llm_provider", "gemini")
-    monkeypatch.setattr("app.llm.registry.settings.llm_fallback_provider", "groq")
-    monkeypatch.setattr("app.llm.registry.settings.llm_max_retries", 1)
-
-    client = LLMClient(LLMRole.classify)
-
-    def always_fails(provider, model):
-        raise RuntimeError(f"{provider} is down")
-
-    with patch("app.llm.registry._build_model", side_effect=always_fails):
-        with pytest.raises(AllProvidersFailedError):
-            await client.ainvoke("anything")
-
-
-# Real free-tier RPM ceilings, measured against the actual usage dashboards
-# (not the docs). gemini-3.8-flash: 5,
-# gemini-3.5-flash-lite: 15, Groq openai/gpt-oss-*: 30.
-
-
-async def test_rate_limiter_allows_calls_up_to_the_limit(monkeypatch):
-    clock = _patch_clock(monkeypatch)
-    limiter = _RateLimiter()
-
-    for _ in range(5):  # gemini-3.8-flash's real limit
-        await limiter.wait("gemini", "gemini-3.8-flash")
-
-    assert clock.sleep_calls == []
-
-
-async def test_rate_limiter_paces_the_call_over_the_limit(monkeypatch):
-    clock = _patch_clock(monkeypatch)
-    limiter = _RateLimiter()
-
-    for _ in range(5):
-        await limiter.wait("gemini", "gemini-3.8-flash")
-    await limiter.wait("gemini", "gemini-3.8-flash")  # 6th call in the same instant
-
-    assert len(clock.sleep_calls) == 1
-    assert 59.9 <= clock.sleep_calls[0] <= 60.1
-
-
-async def test_rate_limiter_tracks_each_model_independently(monkeypatch):
-    clock = _patch_clock(monkeypatch)
-    limiter = _RateLimiter()
-
-    for _ in range(5):
-        await limiter.wait("gemini", "gemini-3.8-flash")  # exhausts its RPM=5
-    await limiter.wait("gemini", "gemini-3.5-flash-lite")  # separate RPM=15 budget
-
-    assert clock.sleep_calls == []
-
-
-async def test_rate_limiter_never_paces_an_unlisted_model(monkeypatch):
-    clock = _patch_clock(monkeypatch)
-    limiter = _RateLimiter()
-
-    for _ in range(100):
-        await limiter.wait("stub", "stub")
-
-    assert clock.sleep_calls == []
-
-
-async def test_rate_limiter_resumes_after_the_window_clears(monkeypatch):
-    clock = _patch_clock(monkeypatch)
-    limiter = _RateLimiter()
-
-    for _ in range(5):
-        await limiter.wait("gemini", "gemini-3.8-flash")
-    clock.now += 61  # the whole window has aged out
-    await limiter.wait("gemini", "gemini-3.8-flash")
-
-    assert clock.sleep_calls == []
-
-
-async def test_llm_client_paces_every_attempt(monkeypatch):
-    # Proves the wiring, not the pacing math itself (covered above) -
-    # LLMClient.ainvoke must consult the shared rate limiter for every
-    # attempt against every candidate, not just the first.
-    monkeypatch.setattr("app.llm.registry.settings.llm_provider", "gemini")
-    monkeypatch.setattr("app.llm.registry.settings.llm_fallback_provider", "groq")
-    monkeypatch.setattr("app.llm.registry.settings.llm_max_retries", 1)
-
-    client = LLMClient(LLMRole.classify)
-    paced: list[tuple[str, str]] = []
-
-    async def fake_wait(provider: str, model: str) -> None:
-        paced.append((provider, model))
-
-    monkeypatch.setattr("app.llm.registry._rate_limiter.wait", fake_wait)
-
-    def fake_build(provider, model):
-        mock = AsyncMock()
-        mock.ainvoke.return_value.content = "pong"
-        mock.ainvoke.return_value.usage_metadata = {"input_tokens": 1, "output_tokens": 1}
-        return mock
-
-    with patch("app.llm.registry._build_model", side_effect=fake_build):
-        await client.ainvoke("anything")
-
-    assert paced == [client._candidates[0]]
-
-
-async def test_quota_error_puts_provider_in_cooldown(monkeypatch):
-    from app.llm import registry
-
-    monkeypatch.setattr(registry, "_cooldown_until", {})
-    monkeypatch.setattr("app.llm.registry.settings.llm_provider", "gemini")
-    monkeypatch.setattr("app.llm.registry.settings.llm_fallback_provider", "groq")
-    calls = []
-
-    def fake_build(provider, model):
-        calls.append(provider)
+    def build(provider, model):
+        state.calls.append(provider)
         chat = AsyncMock()
-        if provider == "gemini":
-            chat.ainvoke.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED quota")
-        else:
-            from langchain_core.messages import AIMessage
-
-            chat.ainvoke.return_value = AIMessage(content="ok")
+        chat.ainvoke.side_effect = state.fail.get(provider)
+        chat.ainvoke.return_value = AIMessage(content="pong", usage_metadata={
+            "input_tokens": 7, "output_tokens": 2, "total_tokens": 9,
+        })
         return chat
 
-    with patch("app.llm.registry._build_model", side_effect=fake_build):
-        first = await LLMClient(LLMRole.classify).ainvoke("hi")
-        second = await LLMClient(LLMRole.classify).ainvoke("hi")
+    async def wait(provider, model):
+        state.paced.append(provider)
 
-    assert first.provider == second.provider == "groq"
-    # gemini was tried once, then skipped while cooling down
-    assert calls == ["gemini", "groq", "groq"]
-
-
-def test_all_candidates_cooling_down_are_still_tried(monkeypatch):
-    from app.llm import registry
-
-    far = 10**12
-    monkeypatch.setattr(registry, "_cooldown_until", {("a", "x"): far, ("b", "y"): far})
-    assert registry._usable_candidates([("a", "x"), ("b", "y")]) == [("a", "x"), ("b", "y")]
+    monkeypatch.setattr("app.llm.registry._build_model", build)
+    monkeypatch.setattr("app.llm.registry._rate_limiter.wait", wait)
+    for name, value in {
+        "llm_provider": "gemini", "llm_fallback_provider": "groq", "llm_cache_enabled": False,
+    }.items():
+        monkeypatch.setattr(f"app.llm.registry.settings.{name}", value)
+    return state
 
 
-@pytest.mark.parametrize(
-    ("provider", "model", "expected"),
-    [
-        ("groq", "openai/gpt-oss-120b", {"method": "json_schema"}),
-        ("groq", "some/other-model", {}),  # not every Groq model supports it
-        ("gemini", "gemini-3.5-flash-lite", {}),
-    ],
-)
-def test_groq_gpt_oss_gets_typed_replies_without_a_tool_call(provider, model, expected):
-    assert _structured_options(provider, model) == expected
+async def test_the_offline_model_answers_in_text_and_in_typed_form(monkeypatch):
+    monkeypatch.setattr("app.llm.registry.settings.llm_provider", "stub")
+    client = LLMClient(LLMRole.classify)
+    plain = await client.ainvoke("anything")
+    assert plain.provider == "stub" and plain.text and plain.structured is None
+    typed = await client.ainvoke("anything", structured=Classification)
+    assert typed.structured == Classification(intent="stub", confidence=0.95)
+
+
+async def test_a_failing_provider_is_replaced_by_the_next(providers, monkeypatch):
+    monkeypatch.setattr("app.llm.registry.settings.llm_max_retries", 1)
+    providers.fail["gemini"] = RuntimeError("down")
+    outcome = await LLMClient(LLMRole.classify).ainvoke("hi")
+    assert (outcome.provider, outcome.text) == ("groq", "pong")
+    assert (outcome.tokens_in, outcome.tokens_out) == (7, 2)
+    # every attempt waits for its turn, not only the first
+    assert providers.calls == providers.paced == ["gemini", "groq"]
+
+    providers.fail["groq"] = RuntimeError("down too")
+    with pytest.raises(AllProvidersFailedError):
+        await LLMClient(LLMRole.classify).ainvoke("hi")
+
+
+async def test_no_time_is_wasted_on_errors_that_will_not_clear(providers, monkeypatch):
+    """Out of quota was once retried with waits in between: a reply took 235s."""
+    monkeypatch.setattr("app.llm.registry.settings.llm_max_retries", 3)
+    providers.fail["gemini"] = RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded")
+    for _ in range(2):
+        assert (await LLMClient(LLMRole.classify).ainvoke("hi")).provider == "groq"
+    # tried once, then left alone while it cools down
+    assert providers.calls == ["gemini", "groq", "groq"]
+
+    # when every provider is cooling down, trying beats giving up
+    both = [("a", "x"), ("b", "y")]
+    monkeypatch.setattr("app.llm.registry._cooldown_until", dict.fromkeys(both, 10**12))
+    assert _usable_candidates(both) == both
+
+    # a wrong key will not become right either
+    monkeypatch.setattr("app.llm.registry._cooldown_until", {})
+    providers.calls.clear()
+    providers.fail["gemini"] = RuntimeError("Error code: 401 - invalid_api_key")
+    await LLMClient(LLMRole.classify).ainvoke("hi")
+    assert providers.calls == ["gemini", "groq"]
+
+
+async def test_calls_are_paced_to_the_free_tier(monkeypatch):
+    flash, lite = ("gemini", "gemini-3.8-flash"), ("gemini", "gemini-3.5-flash-lite")
+    for calls, pause, waits in [
+        ([flash] * 5, 0, []),  # its real limit: 5 a minute
+        ([flash] * 6, 0, [60]),
+        ([flash] * 5 + [lite], 0, []),  # each model has its own limit
+        ([flash] * 6, 61, []),  # the minute has passed before the last call
+        ([("stub", "stub")] * 100, 0, []),
+    ]:
+        clock, limiter = _patch_clock(monkeypatch), _RateLimiter()
+        for model in calls[:-1]:
+            await limiter.wait(*model)
+        clock.now += pause
+        await limiter.wait(*calls[-1])
+        assert clock.sleep_calls == pytest.approx(waits, abs=0.1), (calls[-1], pause)
+
+
+def test_each_role_can_have_its_own_route(monkeypatch):
+    settings = "app.llm.registry.settings"
+    route = [("gemini", "g-lite"), ("tokenrouter", "deepseek/x-free")]
+    monkeypatch.setattr(f"{settings}.llm_provider", "tokenrouter")
+    monkeypatch.setattr(
+        f"{settings}.route_specialist", "gemini:g-lite, tokenrouter:deepseek/x-free"
+    )
+    assert LLMClient(LLMRole.specialist)._candidates == route
+    with pytest.raises(ValueError):
+        parse_route("g-lite")
+    # the offline model ignores routes, so offline stays offline
+    monkeypatch.setattr(f"{settings}.llm_provider", "stub")
+    assert LLMClient(LLMRole.specialist)._candidates == [("stub", "stub")]
+
+
+def test_groq_gpt_oss_gets_typed_replies_without_a_tool_call():
+    assert _structured_options("groq", "openai/gpt-oss-120b") == {"method": "json_schema"}
+    assert _structured_options("groq", "some/other-model") == {}
+    assert _structured_options("gemini", "gemini-3.5-flash-lite") == {}
