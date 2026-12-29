@@ -20,8 +20,13 @@ async def get_order_scoped(ctx: ToolContext, order_number: str) -> Order | None:
     return result.scalar_one_or_none()
 
 
+# Fixed, not a choice for the model: given a limit it always asks for 5, and
+# then an older order looks like it does not exist.
+MAX_LISTED_ORDERS = 20
+
+
 class ListRecentOrdersArgs(BaseModel):
-    limit: int = Field(default=20, ge=1, le=50, description="Max number of orders to return")
+    pass
 
 
 class OrderNumberArgs(BaseModel):
@@ -45,12 +50,12 @@ class InitiateReturnArgs(ReturnItemArgs):
 @register_tool(
     "list_recent_orders", "List the customer's most recent orders.", ListRecentOrdersArgs
 )
-async def list_recent_orders(ctx: ToolContext, limit: int = 20) -> dict:
+async def list_recent_orders(ctx: ToolContext) -> dict:
     result = await ctx.session.execute(
         select(Order)
         .where(Order.customer_id == ctx.customer_id)
         .order_by(Order.placed_at.desc())
-        .limit(limit)
+        .limit(MAX_LISTED_ORDERS)
     )
     orders = result.scalars().all()
     # item names too, so "the fleece jacket I ordered" can be matched to an

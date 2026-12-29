@@ -74,7 +74,7 @@ async def test_get_order_scoped_to_customer_returns_nothing_for_others_order(ses
     }
 
 
-async def test_list_recent_orders_says_when_older_ones_are_left_out(session):
+async def test_list_recent_orders_says_when_older_ones_are_left_out(session, monkeypatch):
     customer = await _make_customer(session, "regular")
     other = await _make_customer(session, "someone-else")
     await _make_order(session, other)
@@ -89,7 +89,8 @@ async def test_list_recent_orders_says_when_older_ones_are_left_out(session):
     assert len(everything["orders"]) == 7
     assert everything["older_orders_not_shown"] == 0
 
-    some = await list_recent_orders(ctx, limit=5)
+    monkeypatch.setattr("app.tools.orders.MAX_LISTED_ORDERS", 5)
+    some = await list_recent_orders(ctx)
     assert [o["order_number"] for o in some["orders"]] == [f"ORD-REG-{n}" for n in range(5)]
     assert some["older_orders_not_shown"] == 2
 

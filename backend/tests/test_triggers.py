@@ -113,8 +113,9 @@ async def test_an_angry_customer_is_not_handed_off():
     assert await hard_route_node(_state(intent="complaint"), {}) == {}
 
 
-async def test_being_sure_nothing_fits_still_counts_as_unclear():
-    unclear = _state(intent="unknown", intent_confidence=0.85)
+@pytest.mark.parametrize("secondary", [None, "complaint"])
+async def test_being_sure_nothing_fits_still_counts_as_unclear(secondary):
+    unclear = _state(intent="unknown", intent_confidence=0.85, secondary_intent=secondary)
     assert await hard_route_node(unclear, {}) == {"tool_group": "clarify"}
     asked_twice = {**unclear, "clarifications": 2}
     result = await hard_route_node(asked_twice, {})

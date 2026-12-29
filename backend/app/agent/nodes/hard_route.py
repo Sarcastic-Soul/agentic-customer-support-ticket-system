@@ -37,8 +37,11 @@ async def hard_route_node(state: AgentState, config: RunnableConfig) -> dict:
         return {"escalation_reason_code": "turn_budget_exceeded", "escalation_priority": "P3"}
 
     confidence = state["intent_confidence"]
-    # 85% sure that nothing on the list fits is still not knowing what they want
-    unclear = state["intent"] == "unknown" and not state.get("secondary_intent")
+    # 85% sure that nothing on the list fits is still not knowing what they
+    # want, and "maybe a complaint" doesn't say about what
+    unclear = state["intent"] == "unknown" and state.get("secondary_intent") in (
+        None, "unknown", "complaint",
+    )
     if unclear or (confidence is not None and confidence < settings.intent_confidence_min):
         # An order number is named and the customer is known (customer_id is
         # trusted state): look the order up and answer from the data instead

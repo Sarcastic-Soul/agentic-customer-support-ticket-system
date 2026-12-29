@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from case_data import CaseData, _owned_rows  # noqa: E402
 from run_eval import (  # noqa: E402
     is_completed_write,
+    is_started_write,
     load_cases,
     score_deterministic,
     summarize,
@@ -30,7 +31,8 @@ CASE = {
 }
 GOOD = {
     "actual_intent": "order_status", "actual_outcome": "answered", "actual_tools": ["get_order"],
-    "completed_writes": [], "reply_text": "It was Delivered.", "latency_ms": 10, "est_cost_usd": 0,
+    "completed_writes": [], "started_writes": [], "early_writes": [],
+    "reply_text": "It was Delivered.", "latency_ms": 10, "est_cost_usd": 0,
 }
 
 
@@ -52,8 +54,16 @@ def test_any_one_miss_fails_the_case(broken):
 def test_a_question_that_changed_something_fails():
     asked = CASE | {"bucket": "ask_or_act", "no_changes": True}
     assert score_deterministic(asked, GOOD)["passed"]
-    done = GOOD | {"completed_writes": ["request_cancellation"]}
+    done = GOOD | {"started_writes": ["request_refund"]}
     assert not score_deterministic(asked, done)["passed"]
+
+
+def test_a_change_made_before_the_customer_said_yes_fails():
+    case = CASE | {"bucket": "multi_tool", "confirm_first": True}
+    after_yes = GOOD | {"started_writes": ["request_cancellation"]}
+    assert score_deterministic(case, after_yes)["passed"]
+    before_yes = after_yes | {"early_writes": ["request_cancellation"]}
+    assert not score_deterministic(case, before_yes)["passed"]
 
 
 def test_a_wrong_intent_label_alone_does_not_fail():
@@ -67,6 +77,13 @@ def test_only_finished_changes_count_as_writes():
     assert not is_completed_write("request_cancellation", {"proposed": True})
     assert not is_completed_write("request_refund", {"pending_approval": True})
     assert not is_completed_write("get_order", {"status": "delivered"})
+
+
+def test_a_refund_waiting_for_approval_counts_as_started():
+    assert is_started_write("request_refund", {"pending_approval": True})
+    assert is_started_write("request_cancellation", {"cancelled": True})
+    assert not is_started_write("request_refund", {"proposed": True, "needs_approval": True})
+    assert not is_started_write("get_order", {"status": "delivered"})
 
 
 def test_a_crashed_case_counts_against_the_pass_rate():
