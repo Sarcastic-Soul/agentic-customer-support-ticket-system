@@ -260,6 +260,17 @@ def _usage(message: AIMessage) -> tuple[int, int]:
     return usage.get("input_tokens", 0) or 0, usage.get("output_tokens", 0) or 0
 
 
+def _structured_options(provider: str, model: str) -> dict:
+    """How to ask for a typed reply. The default is a forced tool call, which
+    Groq's gpt-oss models get wrong about half the time: they invent a tool
+    name or answer in prose, and Groq rejects it with a 400. Its JSON-schema
+    mode has no tool to get wrong (7 of 7 on the same prompts).
+    """
+    if provider == "groq" and "gpt-oss" in model:
+        return {"method": "json_schema"}
+    return {}
+
+
 def parse_route(route: str) -> list[tuple[str, str]]:
     """"gemini:gemini-3.5-flash-lite, tokenrouter:deepseek/x" ->
     [("gemini", "gemini-3.5-flash-lite"), ("tokenrouter", "deepseek/x")].
@@ -340,7 +351,9 @@ class LLMClient:
                         chat = chat.bind_tools(tools)
 
                     if structured is not None:
-                        runnable = chat.with_structured_output(structured, include_raw=True)
+                        runnable = chat.with_structured_output(
+                            structured, include_raw=True, **_structured_options(provider, model)
+                        )
                         result = await runnable.ainvoke(prompt)
                         if result.get("parsing_error"):
                             raise result["parsing_error"]

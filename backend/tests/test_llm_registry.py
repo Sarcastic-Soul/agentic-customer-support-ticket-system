@@ -10,7 +10,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pydantic import BaseModel
 
-from app.llm.registry import AllProvidersFailedError, LLMClient, _RateLimiter
+from app.llm.registry import (
+    AllProvidersFailedError,
+    LLMClient,
+    _RateLimiter,
+    _structured_options,
+)
 from app.llm.roles import LLMRole
 
 
@@ -274,3 +279,15 @@ def test_all_candidates_cooling_down_are_still_tried(monkeypatch):
     far = 10**12
     monkeypatch.setattr(registry, "_cooldown_until", {("a", "x"): far, ("b", "y"): far})
     assert registry._usable_candidates([("a", "x"), ("b", "y")]) == [("a", "x"), ("b", "y")]
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "expected"),
+    [
+        ("groq", "openai/gpt-oss-120b", {"method": "json_schema"}),
+        ("groq", "some/other-model", {}),  # not every Groq model supports it
+        ("gemini", "gemini-3.5-flash-lite", {}),
+    ],
+)
+def test_groq_gpt_oss_gets_typed_replies_without_a_tool_call(provider, model, expected):
+    assert _structured_options(provider, model) == expected
