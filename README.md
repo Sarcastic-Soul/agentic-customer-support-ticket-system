@@ -8,10 +8,11 @@
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-A customer writes in on web chat, WhatsApp, email or a voice note. AI agents try
-to actually fix the problem using real order, delivery and payment data. When
-they can't or shouldn't, a person gets the ticket with everything they need, and
-can hand it back.
+A customer writes in on web chat or with a voice note. AI agents try to actually
+fix the problem using real order, delivery and payment data. When they can't or
+shouldn't, a person gets the ticket with everything they need, and can hand it
+back. WhatsApp and email are built too, but have only been tested with
+simulators, not real accounts.
 
 ![The customer's chat next to what the AI did: a refund above its limit waits for a person](docs/screenshots/refund-approval.png)
 
