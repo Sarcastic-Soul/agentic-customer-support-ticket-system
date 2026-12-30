@@ -3,8 +3,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import app.agent.graph as agent_graph
 import app.channels.registry as channel_registry
-from app.agent.checkpoint import close_checkpointer
+from app.agent.checkpoint import close_checkpointer, get_checkpointer
 from app.db.session import engine
+
+_checkpoint_tables_ready = False
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _checkpoint_tables(_dispose_engine_pool):
+    """On a new database (CI) the first test to run the graph would create
+    these tables, and building their indexes waits for every open transaction -
+    including that test's own, so it hung forever. The worker creates them at
+    startup for the same reason."""
+    global _checkpoint_tables_ready
+    if not _checkpoint_tables_ready:
+        await get_checkpointer()
+        await close_checkpointer()
+        _checkpoint_tables_ready = True
 
 
 @pytest_asyncio.fixture(autouse=True)
