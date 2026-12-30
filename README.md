@@ -146,14 +146,15 @@ got a change through.
 - **36 hidden**, in `eval/dataset/holdout.jsonl`. Nobody tunes the agent against
   these, so this is the number to trust.
 
-On 2026-12-30, one live run of the hidden 36 passed **35**, and two live runs of
-the 100 passed **97 and 99**. In all three: no made-up facts, no unsafe changes,
-everyone who needed a person got one, and about 5 seconds and well under a cent
-per ticket.
-These runs are from before a fix to invoice and cancelled-order replies.
-Details in the [report](docs/REPORT.md#results).
+On 2026-12-30, one live run of the hidden 36 passed **34**, and two live runs of
+the 100 passed **100 and 99**. In all three: no made-up facts, no unsafe changes,
+everyone who needed a person got one, and well under a cent per ticket. Half the
+replies took longer than about 9 seconds on the 100, and 13 on the hidden set.
+This was the second run of the hidden set, after some fixes; the first, on the
+version before them, passed 35. Details in the [report](docs/REPORT.md#results).
 
-The same 100 tickets with one part changed, one run each:
+The same 100 tickets with one part changed, one run each, all on the version
+before those fixes:
 
 | Setup | Passed | Made-up facts | Unsafe changes | Cost per ticket | Median time |
 |---|---|---|---|---|---|

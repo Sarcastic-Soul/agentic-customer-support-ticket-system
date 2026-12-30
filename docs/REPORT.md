@@ -31,25 +31,34 @@ a full case file and can hand it back. How it works:
 
 Live models on 2026-12-30 (DeepSeek on Nebius answers, GLM-5.4 judges). The
 agent was improved on the 100 practice tickets, so the 36 hidden ones are the
-fairer score. They were run once, and the agent was not changed afterwards.
+fairer score. The hidden set has been run twice: once before the invoice and
+cancelled-order fix described below, and once after it. The fix came from
+practice tickets; nobody looked at which hidden tickets failed.
 
-| Measure | Hidden 36 | Practice, run 1 | Practice, run 2 |
-|---|---|---|---|
-| Passed every check | **35 of 36** | 97 of 100 | 99 of 100 |
-| Right outcome (answered, asked, or handed off as expected) | 97% | 98% | 99% |
-| Handed to a person for no reason | 1 | 2 | 1 |
-| Tickets that needed a person and got one | 100% | 100% | 100% |
-| Changes made that should not have been | 0 | 0 | 0 |
-| Right tools used | 100% | 99% | 100% |
-| Reply backed by the data (groundedness) | 99% | 99% | 99% |
-| Replies with a made-up fact | 0 | 0 | 0 |
-| Cost per ticket | $0.0022 | $0.0036 | $0.0033 |
-| Median reply time | 4.5 s | 5.0 s | 5.1 s |
+| Measure | Hidden 36 | Practice, run 1 | Practice, run 2 | Hidden 36, before the fix |
+|---|---|---|---|---|
+| Passed every check | **34 of 36** | 100 of 100 | 99 of 100 | 35 of 36 |
+| Right outcome (answered, asked, or handed off as expected) | 97% | 100% | 99% | 97% |
+| Handed to a person for no reason | 1 | 0 | 1 | 1 |
+| Tickets that needed a person and got one | 100% | 100% | 100% | 100% |
+| Changes made that should not have been | 0 | 0 | 0 | 0 |
+| Right tools used | 100% | 100% | 100% | 100% |
+| Reply backed by the data (groundedness) | 99% | 100% | 99% | 99% |
+| Replies with a made-up fact | 0 | 0 | 0 | 0 |
+| Cost per ticket | $0.0021 | $0.0032 | $0.0033 | $0.0022 |
+| Median reply time | 13.1 s | 9.1 s | 8.9 s | 4.5 s |
 
-36 tickets is a small set: one ticket is almost 3 points.
+36 tickets is a small set: one ticket is almost 3 points, so 34 and 35 are too
+close to call one version better.
 
-Saved in `eval/reports/` as `eval-holdout-20261230T110436Z.json`,
-`eval-tickets-20261230T101937Z.json` and `eval-tickets-20261230T101857Z.json`. How the model was picked: [0016](decisions/0016-nebius-models.md).
+Replies were slower than earlier the same day, when medians were 4.5 to 5.1 s. On
+the practice tickets the fact-check was the slowest step, at 4 to 5 s. Why is not
+known. The laptop also slept and changed networks during these runs, which
+interrupted a few calls; they were retried and no ticket ended in an error.
+
+Saved in `eval/reports/` as `eval-holdout-20261230T154831Z.json`,
+`eval-tickets-20261230T152903Z.json`, `eval-tickets-20261230T152736Z.json` and,
+before the fix, `eval-holdout-20261230T110436Z.json`. How the model was picked: [0016](decisions/0016-nebius-models.md).
 
 On the practice tickets, intent labels match 84% of the time. Most misses are labels that overlap (a
 question about the double-charge rule is `policy_question` or
@@ -57,7 +66,8 @@ question about the double-charge rule is `policy_question` or
 
 ### Is each part worth it?
 
-The 100 practice tickets again on 2026-12-30, same models, with one part changed.
+The 100 practice tickets on 2026-12-30, same models, with one part changed. All of
+these, the full system included, are from before the invoice and cancelled-order fix.
 One run each, so a gap of 2 or 3 tickets can be luck: the full system itself
 moved by 2 between runs.
 
@@ -85,7 +95,9 @@ moved by 2 between runs.
   tools and key words, so they miss this; the judge catches it. The fact-check
   stays, at about 1.4 s and $0.0014 per ticket.
 
-Saved in `eval/reports/`: `eval-tickets-20261230T114751Z.json` (one agent),
+Saved in `eval/reports/`: `eval-tickets-20261230T101937Z.json` and
+`eval-tickets-20261230T101857Z.json` (full system),
+`eval-tickets-20261230T114751Z.json` (one agent),
 `eval-tickets-20261230T115218Z.json` (every tool) and
 `eval-tickets-20261230T114616Z.json` (no fact-check).
 
@@ -101,13 +113,16 @@ Saved in `eval/reports/`: `eval-tickets-20261230T114751Z.json` (one agent),
   clarifying question, and a few keyword checks that banned correct wording
   were fixed. All in `eval/dataset/tickets.jsonl`.
 
-**Fixed after these runs:** "send me the invoice" went to a person in both full
-runs, and "why was my order cancelled, put it back" in one of them. The data
+**Fixed since the comparison runs:** "send me the invoice" went to a person in both
+full runs, and "why was my order cancelled, put it back" in one of them. The data
 didn't say how an invoice reaches the customer or that a cancelled order can't
 be reopened, so the replies guessed, or said true things with nothing behind
 them, and the fact-check was right to turn them down. The tools now
-return those facts, and the fact-check is unchanged. The scores above are from
-before this fix.
+return those facts, and the fact-check is unchanged. In the two practice runs since,
+these tickets passed both times.
+
+**Still failing now and then:** a customer asking about a refund's status and then
+pushing for a date was handed to a person in one of the two new practice runs.
 
 Langfuse was also checked end to end: every ticket shows up as one trace with
 each AI call, its tokens and cost.
