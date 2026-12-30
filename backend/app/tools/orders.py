@@ -104,9 +104,19 @@ async def get_order(ctx: ToolContext, order_number: str) -> dict:
         await ctx.session.execute(select(OrderItem).where(OrderItem.order_id == order.id))
     ).scalars().all()
 
+    # "Put it back" needs an answer from data too, or the fact-check turns down
+    # the true reply ("I can't") for having nothing behind it.
+    cancelled = {
+        "cancellation_note": (
+            "No reason for the cancellation is recorded. The assistant has no way to reopen a "
+            "cancelled order. A person on the team can look into why it was cancelled."
+        ),
+    } if order.status == "cancelled" else {}
+
     return {
         "order_number": order.order_number,
         "status": order.status,
+        **cancelled,
         "total_amount": str(order.total_amount),
         "currency": order.currency,
         "placed_at": order.placed_at.isoformat(),
@@ -205,6 +215,7 @@ async def check_return_eligibility(ctx: ToolContext, order_number: str, sku: str
     item = (
         await ctx.session.execute(
             select(OrderItem).where(OrderItem.order_id == order.id, OrderItem.sku == sku)
+            .order_by(OrderItem.id).limit(1)  # a swap can leave two lines with one SKU
         )
     ).scalar_one_or_none()
     if item is None:
@@ -232,6 +243,7 @@ async def initiate_return(ctx: ToolContext, order_number: str, sku: str, reason:
     item = (
         await ctx.session.execute(
             select(OrderItem).where(OrderItem.order_id == order.id, OrderItem.sku == sku)
+            .order_by(OrderItem.id).limit(1)  # a swap can leave two lines with one SKU
         )
     ).scalar_one_or_none()
     if item is None:

@@ -7,7 +7,7 @@ from datetime import timedelta
 from shop import HOUR, NOW, SHIRT, add_variants, call, make_customer, make_order, payment_of
 from sqlalchemy import func, select
 
-from app.models import Order, OrderItem, Refund, Shipment, ToolCall
+from app.models import Order, OrderItem, Refund, Shipment, ToolCall, Transaction
 from app.tools.registry import _REGISTRY
 
 NO_REFERENCE = {"list_recent_orders", "change_default_address"}  # always the customer's own
@@ -182,3 +182,48 @@ async def test_an_invoice_has_the_real_figures_and_no_link(session):
     assert invoice["total"] == str(order.total_amount) and invoice["transactions"]
     assert [i["name"] for i in invoice["items"]] == names
     assert "http" not in str(invoice)
+    # Without this the reply guessed how the invoice arrives, and the fact-check
+    # sent every "can you send me the invoice" to a person.
+    assert "no PDF" in invoice["how_to_send"]
+
+
+async def test_a_cancelled_order_says_it_cannot_be_reopened(session):
+    for status, noted in [("cancelled", True), ("confirmed", False)]:
+        order = await make_order(session, status=status)
+        found = await call(
+            session, order.customer_id, "get_order", {"order_number": order.order_number}
+        )
+        assert ("no way to reopen" in found.get("cancellation_note", "")) is noted
+
+
+async def test_the_newest_refund_counts_after_a_rejected_one(session):
+    order = await make_order(session)
+    payment = (
+        await session.execute(select(Transaction).where(Transaction.order_id == order.id))
+    ).scalar_one()
+    for status in ("rejected", "requested"):
+        session.add(Refund(
+            transaction_id=payment.id, amount=payment.amount, reason="late", status=status,
+            requested_by_type="ai",
+        ))
+        await session.flush()
+    found = await call(
+        session, order.customer_id, "get_refund_status", {"txn_ref": payment.txn_ref}
+    )
+    assert found.get("status") == "requested"
+
+
+async def test_two_lines_with_the_same_item_can_still_be_returned(session):
+    order = await make_order(
+        session, status="delivered", parcel="delivered", delivered_at=NOW,
+        return_window_ends=(NOW + 48 * HOUR).date(),
+    )
+    session.add(OrderItem(
+        order_id=order.id, sku=SHIRT, name="Test Shirt", qty=1, unit_price=order.total_amount,
+        returnable=True,
+    ))
+    await session.flush()
+    args = {"order_number": order.order_number, "sku": SHIRT}
+    assert (await call(session, order.customer_id, "check_return_eligibility", args))["eligible"]
+    done = await call(session, order.customer_id, "initiate_return", args | {"reason": "too big"})
+    assert done.get("initiated")

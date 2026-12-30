@@ -107,7 +107,11 @@ async def get_refund_status(ctx: ToolContext, txn_ref: str) -> dict:
     if txn is None:
         return {"error": "transaction_not_found"}
     refund = (
-        await ctx.session.execute(select(Refund).where(Refund.transaction_id == txn.id))
+        # a payment can have a rejected refund and a newer one
+        await ctx.session.execute(
+            select(Refund).where(Refund.transaction_id == txn.id)
+            .order_by(Refund.id.desc()).limit(1)
+        )
     ).scalar_one_or_none()
     if refund is None:
         return {"error": "no_refund_on_this_transaction"}
@@ -222,7 +226,9 @@ async def request_refund(ctx: ToolContext, txn_ref: str, amount: Decimal, reason
 )
 async def generate_invoice(ctx: ToolContext, order_number: str) -> dict:
     """The invoice as data for the reply to lay out. There is no PDF and so no
-    link - an address that leads nowhere is worse than none."""
+    link - an address that leads nowhere is worse than none. `how_to_send` says
+    so in the result: without it the reply guessed ("it's on its way", "I can't
+    send it") and the fact-check rightly turned every guess down."""
     order = await get_order_scoped(ctx, order_number)
     if order is None:
         return {"error": "order_not_found"}
@@ -240,6 +246,10 @@ async def generate_invoice(ctx: ToolContext, order_number: str) -> dict:
         )
     ).scalars().all()
     return {
+        "how_to_send": (
+            "These details are the whole invoice. Write them out in the reply: that is how "
+            "the customer gets it. There is no PDF or file, and nothing is sent separately."
+        ),
         "order_number": order.order_number,
         "order_date": order.placed_at.date().isoformat(),
         "order_status": order.status,
