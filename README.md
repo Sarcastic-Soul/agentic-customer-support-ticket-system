@@ -115,6 +115,27 @@ and email have only been tested that way so far. For the real thing:
 | WhatsApp | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio sandbox + a public tunnel to `/channels/whatsapp/webhook` |
 | Email | `EMAIL_ENABLED=true`, `SUPPORT_EMAIL`, `SUPPORT_EMAIL_APP_PASSWORD` | a Gmail address with an app password |
 
+## Use it from an MCP client
+
+A small [MCP](https://modelcontextprotocol.io) server lets Claude Code or any
+other MCP client look up one customer's orders, parcels, payments and refunds,
+and whether an order can be cancelled or an item returned. It can only read. The
+customer is fixed when it starts, so the model can't ask for anyone else.
+
+With the database running and seeded, from the repo folder:
+
+```bash
+claude mcp add customer-support -- uv run --no-sync --directory "$PWD/backend" \
+  python -m app.mcp_server --customer rohan.sharma@example.com
+```
+
+Then ask: *"Was ORD-10000 paid for, and what about ORD-10002?"* The first is
+Rohan's, so you get the payment. The second belongs to someone else, so the
+answer is "order not found".
+
+The support agents don't use MCP; they call the same tools directly
+([decision 0017](docs/decisions/0017-mcp-server.md)).
+
 ## Proof runs
 
 Two sets of test tickets, scored by `eval/run_eval.py`. A ticket passes only if
@@ -129,6 +150,7 @@ On 2026-12-30, one live run of the hidden 36 passed **35**, and two live runs of
 the 100 passed **97 and 99**. In all three: no made-up facts, no unsafe changes,
 everyone who needed a person got one, and about 5 seconds and well under a cent
 per ticket.
+These runs are from before a fix to invoice and cancelled-order replies.
 Details in the [report](docs/REPORT.md#results).
 
 The same 100 tickets with one part changed, one run each:

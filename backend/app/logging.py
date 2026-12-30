@@ -1,11 +1,13 @@
 import logging
+import sys
+from typing import TextIO
 
 import structlog
 
 from app.config import settings
 
 
-def configure_logging() -> None:
+def configure_logging(stream: TextIO | None = None) -> None:
     logging.basicConfig(level=settings.log_level, format="%(message)s")
     # One line per outgoing request, full URL included: noise at best, and a
     # leak if a URL ever carries something private.
@@ -24,7 +26,7 @@ def configure_logging() -> None:
             logging.getLevelName(settings.log_level)
         ),
         context_class=dict,
-        logger_factory=structlog.PrintLoggerFactory(),
+        logger_factory=structlog.PrintLoggerFactory(stream or sys.stdout),
         cache_logger_on_first_use=True,
     )
 

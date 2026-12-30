@@ -32,6 +32,7 @@ dependencies = [
     "en-core-web-sm",
     "langchain>=1.4.3",
     "langchain-openai>=1.8.5",
+    "mcp>=2.4.1",
 ]
 
 [dependency-groups]

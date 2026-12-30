@@ -13,8 +13,8 @@ class ToolContext:
 
     session: AsyncSession
     customer_id: int
-    ticket_id: int
-    run_id: int
+    ticket_id: int | None  # None outside a ticket (the MCP server)
+    run_id: int | None
     # Specialists run with propose_only=True: write tools check eligibility
     # and authorize() exactly as they would for real, then return what they
     # *would* do instead of doing it. The commit node runs the survivors of

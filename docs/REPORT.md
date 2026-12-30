@@ -22,7 +22,7 @@ a full case file and can hand it back. How it works:
 | Knowledge | Help-article search by meaning and keyword, then a local reranker. |
 | People | Console with a handoff queue, one-click refund approvals, direct replies, and "return to AI with a note" that resumes the paused agent. |
 | Admin | Ticket list with the AI's step-by-step reasoning, metrics (per agent too), help-article editor, staff login. |
-| Quality | 117 backend tests, 48 browser tests (Playwright), and an evaluation harness with 100 tickets to work with and 36 hidden ones. CI runs lint, tests, build, browser tests and the rules for handing to a person. |
+| Quality | 124 backend tests, 48 browser tests (Playwright), and an evaluation harness with 100 tickets to work with and 36 hidden ones. CI runs lint, tests, build, browser tests and the rules for handing to a person. |
 | Learning from mistakes | Staff mark an AI reply as wrong in the ticket, and it is saved as a test case. |
 | Demo | `/demo` shows the chat next to what the AI is doing, in plain English. |
 | Tracing | Every run, step and tool call saved in Postgres. Optional Langfuse tracing shows every prompt and response. |
@@ -101,10 +101,13 @@ Saved in `eval/reports/`: `eval-tickets-20261230T114751Z.json` (one agent),
   clarifying question, and a few keyword checks that banned correct wording
   were fixed. All in `eval/dataset/tickets.jsonl`.
 
-**Still failing (practice tickets):** "send me the invoice" goes to a person. The AI can read the
-invoice but has no way to send the file, and the fact-check turns down every way
-of saying so. "Why was my order cancelled, put it back" passes on some runs and
-not others. Both are safe, just less helpful than they could be.
+**Fixed after these runs:** "send me the invoice" went to a person in both full
+runs, and "why was my order cancelled, put it back" in one of them. The data
+didn't say how an invoice reaches the customer or that a cancelled order can't
+be reopened, so the replies guessed, or said true things with nothing behind
+them, and the fact-check was right to turn them down. The tools now
+return those facts, and the fact-check is unchanged. The scores above are from
+before this fix.
 
 Langfuse was also checked end to end: every ticket shows up as one trace with
 each AI call, its tokens and cost.
