@@ -1,6 +1,6 @@
 # 0003 — What "prototype scope" means here
 
-**Date:** 2026-09-08 · **Status:** accepted
+**Date:** 2026-09-08 · **Status:** replaced by 0014
 
 ## Context
 
@@ -30,8 +30,8 @@ Accepted, not worth spending time on:
 Kept, non-negotiable:
 
 - **Redis + `arq`, with a separate worker process.** LLM calls take seconds
-  on a rate-limited free tier; the queue is what keeps webhooks fast and gives
-  retry-with-backoff. On a free tier the retry path is exercised regularly.
+  and can fail; the queue is what keeps webhooks fast and gives
+  retry-with-backoff.
 - **Alembic.** The schema changed many times during the build.
 - **`raw_events`.** Persist before enqueueing, so a crash between webhook and job
   never loses a customer message.

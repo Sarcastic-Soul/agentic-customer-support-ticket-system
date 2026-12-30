@@ -17,7 +17,7 @@ decisions before "fixing" something that looks odd.
 ## What's built
 
 - **Channels:** web chat (live progress steps while the agent works), WhatsApp
-  via Twilio, Gmail email (IMAP poll + SMTP), voice notes (Groq Whisper STT).
+  via Twilio, Gmail email (IMAP poll + SMTP), voice notes (Gemini speech-to-text).
   Each has a simulator at `/dev/simulate/*` so nothing needs a real phone or
   mailbox. Real WhatsApp/email setup is a manual step.
 - **Intake:** every provider payload lands in `raw_events` first, dedupe on
@@ -35,45 +35,40 @@ decisions before "fixing" something that looks odd.
   up; a human can hand a ticket back to the AI with a note.
 - **Console/admin (frontend):** ticket queue, ticket detail with transcript and
   run trace ("why did the AI do that"), approvals, metrics, KB editor, login.
-- **Eval:** `eval/run_eval.py` over 72 cases in `eval/dataset/tickets.jsonl`
-  (outcome, tool, groundedness, LLM judge, ablations, confidence sweep);
-  optional Langfuse tracing; Redis LLM response cache for reruns.
-- **Tests:** ~300 backend pytest tests plus Playwright e2e with a mocked API.
+- **Handoff rules:** asking for a person, legal threats, distress, dangerous
+  products, stolen accounts. Patterns plus the intent model
+  (`policy/triggers.py`, `docs/decisions/0012-who-decides-on-a-person.md`).
+- **Eval:** `eval/run_eval.py` over `eval/dataset/tickets.jsonl` (100 cases to work
+  with) and `holdout.jsonl` (36 hidden cases for the number to quote - never read
+  their failures to tune the agent). A case passes only if outcome, tools,
+  required and banned words, and "no unsafe write" all hold. LLM judge, ablations
+  and confidence sweep are reported next to that; Redis LLM cache for reruns.
+- **Corrections:** staff mark an AI reply as wrong and it becomes an eval case
+  (`api/corrections.py`, `docs/decisions/0013-corrections-become-tests.md`).
+- **CI:** `.github/workflows/ci.yml` - lint, tests, build, e2e, and the handoff
+  rules with the AI switched off. Stub model only.
+- **Demo screen:** `/demo` shows the chat next to a live, plain-English view of
+  the run (`api/demo.py`, only with `ENV=dev`).
+- **Tests:** ~110 backend pytest tests (rules as tables, shared builders in `tests/shop.py`; add a row before adding a test) plus Playwright e2e with a mocked API.
 
-## Scope: prototype tolerance, not prototype infrastructure
+## Scope: a product for one small shop, run locally
 
-The most important thing to internalise, and the easiest to get wrong in both
-directions. The rule is **stop polishing early, do not skip structure.**
+Full reasoning in `docs/decisions/0014-product-scope.md`. If something looks like
+an oversight, check there before "fixing" it.
 
-**Tolerate — do not spend time here:**
+**Fix before new work:** anything that lets a customer see someone else's data,
+changes money or orders without `authorize()`, loses or double-answers a
+message, fails to bring in a person when it must, or puts a number in the docs
+that no saved eval run backs up.
 
-- Rare edge-case bugs: a stray email signature in a transcript, a race needing
-  three simultaneous messages, a metric off by one on a boundary.
-- Imperfect quoted-text stripping in email. 80% correct is done.
-- Rough UI — unstyled states, no animations, no empty-state art.
-- No horizontal scale, HA, multi-tenancy, or rate limiting beyond a per-sender
-  email guard.
-- Do not refactor working code for elegance.
+**Keep:** Redis + `arq`, the worker, Alembic, `raw_events`, `refunds`,
+`shipments`, `agent_steps`, `tool_calls`, `corrections`, PII redaction, the
+handoff loop, `verify`, the eval harness.
 
-**Keep — these are not optional:**
+**Out of scope:** hosting, more than one shop, scaling out, login codes by
+email, assigning tickets by skill, response-time timers, mypy, coverage targets.
 
-- Redis + `arq`, the worker process, Alembic migrations.
-- `raw_events`, `refunds`, `shipments`, `agent_steps`, `tool_calls` as real
-  tables. The eval harness queries across them.
-- PII redaction into `messages.body_redacted`.
-- The escalation loop, the handoff packet, the `verify` node, the eval harness.
-- Tests on the critical paths: ticket transitions, dedupe, identity resolution,
-  `authorize()`, tool customer-scoping, PII, retrieval smoke.
-
-**Genuinely out of scope:** skill-based assignment routing (the column exists;
-no algorithm), SLA breach cron, CI, mypy, coverage gates,
-real load testing, RFC-7807 errors, cursor pagination.
-
-Full reasoning in `docs/decisions/0003-prototype-scope.md`. If something looks
-like an oversight, check that file before "fixing" it.
-
-Never strip infrastructure to save time — that trades a few hours for a class
-of bug that is invisible until it happens during a demo.
+Do not refactor working code for elegance.
 
 ## Non-negotiables
 
@@ -98,7 +93,7 @@ Short list. Everything else is negotiable; these are not, because each one eithe
 6. **Model ids live only in `.env`**, read through `app/llm/registry.py`. Providers
    deprecate models with ~2 months' notice; two have already died during planning.
 7. **Bounded loops.** `MAX_TOOL_CALLS = 5`, `MAX_AI_TURNS = 4`. An unbounded agent
-   loop burns a free tier in under a minute.
+   loop burns money and keeps the customer waiting.
 8. **Webhooks acknowledge before doing work.** Persist the raw event, enqueue,
    return. No LLM call inside a request handler.
 9. **`agent_runs`, `agent_steps` and `tool_calls` are written for every run.**
@@ -115,14 +110,15 @@ Channel adapters (web, WhatsApp, email, voice) contain **no LLM** — they norma
 provider payloads to one `InboundMessage` and render `OutboundMessage` back. One
 channel-agnostic LangGraph state machine does all reasoning: `prepare → classify →
 hard_route → supervisor → retrieve → specialist ×1-2 (parallel) → reconcile →
-commit → answer → verify → respond | escalate`. Specialists (orders, logistics,
+commit → answer → verify → respond | escalate → wait_for_person`. Specialists (orders, logistics,
 payments) only *propose* writes; `reconcile` settles disagreements with a rule
 table in code (`policy/conflicts.py`) and `commit` carries out the survivors —
 see `docs/decisions/0006-specialist-agents.md`. Tools are typed
 Python functions behind a policy layer. Escalation pauses the graph at
 `interrupt()`; a human works it in the console and either resolves or returns
 control with a note, which resumes the graph from its checkpoint. Webhooks persist
-and enqueue; an `arq` worker runs the graph (and the email poll cron). One
+and enqueue; an `arq` worker runs the graph and the crons (email poll, unsent
+replies, closing quiet tickets - `docs/decisions/0015-when-a-ticket-is-done.md`). One
 Postgres, one Redis, two processes (`api`, `worker`).
 
 Do **not** build per-channel agents. That was the first draft's mistake: it
@@ -141,6 +137,7 @@ make test      # backend pytest
 make lint      # ruff check app
 make docker-up # = docker compose up -d --build: whole stack, seeds on first boot
 make eval      # python eval/run_eval.py (LLM cache on; --no-cache for latency)
+make corrections # export console corrections to eval/dataset/corrections.jsonl
 make overnight # scripts/overnight_eval.sh: our cases, tau2-bench, no-verify ablation
 make e2e       # Playwright browser tests, API mocked (frontend/e2e/)
 ```
@@ -162,7 +159,8 @@ ruff check app                           # backend lint (same as `make lint`)
 Frontend, from `frontend/`:
 
 ```bash
-pnpm dev       # vite dev server alone (make dev/demo already start this)
+pnpm dev       # vite dev server alone (make dev/demo already start this);
+               # API_PROXY_TARGET=http://127.0.0.1:8001 if the api is not on port 8000
 pnpm build     # tsc -b && vite build
 pnpm lint      # oxlint
 ```
@@ -178,14 +176,15 @@ backend/
       graph.py                wires the nodes; run.py drives one run and writes agent_runs
       nodes/                  one file per node: prepare, classify, hard_route, supervisor,
                               retrieve, specialist, reconcile, commit, answer, verify,
-                              respond, escalate
+                              respond, escalate (+ wait_for_person, same file)
       specialists.py          orders / logistics / payments: tools and prompt per domain
       prompts/                every prompt as a .md file, loaded by prompts/__init__.py
       state.py, steps.py      graph state; agent_steps recording
       checkpoint.py           psycopg pool + Postgres checkpointer (thread "ticket:{id}")
       escalation.py           handoff packet (summary, what the AI tried, suggested reply)
       progress.py             live progress events for the web chat
-    api/                      routes: admin, auth, console, customer, dev (simulators), kb
+    api/                      routes: admin, auth, console, corrections, customer, demo,
+                              dev (simulators), kb
     channels/                 adapters, no LLM: base, web, whatsapp, email, email_parsing,
                               voice, registry
     ingress/                  raw_events -> dedupe -> identity -> PII -> enqueue (pipeline.py)
@@ -203,19 +202,19 @@ backend/
     db/session.py             asyncpg engine + sessions
     seed/                     data.py (synthetic customers/orders/KB), run.py (`make seed`),
                               bootstrap.py (Docker first boot: seed + ingest if DB empty)
-    voice/stt.py              Groq Whisper transcription
+    voice/stt.py              Gemini transcription (says "no speech" rather than guess)
     workers/                  arq settings (jobs + email cron), tasks, queue, email_poll
   alembic/                    migrations
   tests/                      flat, one file per area (test_authorize.py, test_ingress.py, ...)
 frontend/
-  src/routes/                 TanStack file routes: /chat, /login, /console, /console/approvals,
+  src/routes/                 TanStack file routes: /chat, /demo, /login, /console, /console/approvals,
                               /admin/tickets, /admin/metrics, /admin/kb
-  src/pages/, src/components/ page bodies; AppShell, RunTrace, Transcript, chat/
+  src/pages/, src/components/ page bodies; AppShell, RunTrace, Transcript, CorrectReply, chat/, demo/
   src/hooks/                  useWebChat (chat + progress), useVoiceRecorder
   src/lib/                    API clients (api, console-api, admin-api, auth-api), helpers
   e2e/                        Playwright specs with mocked API (mocks.ts)
 eval/
-  run_eval.py                 harness; dataset/tickets.jsonl (72 cases); reports/ (JSON output)
+  run_eval.py                 harness; export_corrections.py; dataset/ (tickets, holdout, corrections); reports/ (JSON output)
   tau2/                       tau2-bench retail runner (own DB support_tau2)
 scripts/demo_scenario.py      automated half of the escalation demo
 docs/                         REPORT, agent-orchestration, architecture-overview, decisions/
@@ -238,11 +237,12 @@ docker-compose.yml            whole stack: postgres, redis, pgweb, setup (one-sh
 - Use LangGraph's `StateGraph` directly, not LangChain's `create_agent()` — this
   project needs mid-execution interrupts, which is exactly where LangChain's own
   docs say to drop down.
-- Free-tier ceilings: Groq `openai/gpt-oss-120b` is 30 RPM / 1000 RPD / 200k TPD,
-  **per organization, not per key**. Gemini `gemini-3.5-flash-lite` is 15 RPM /
-  500 RPD, `gemini-decision-1` 200 RPM / 10K RPD (per project). TokenRouter's free
-  DeepSeek has no stated limit but rejects calls under load (429). One
-  conversation is 3-5 LLM calls.
+- Models: Nebius (paid) runs everything except the intent (`gemini-decision-1`),
+  voice notes and the last fallback (`gemini-3.5-flash-lite`). `@none` / `@low`
+  after a model name sets how much it thinks. The fact-check needs `@low`: with
+  thinking off it turned down correct replies (`docs/decisions/0016-nebius-models.md`).
+- Gemini is on the free tier: `gemini-3.5-flash-lite` is 15 RPM / 500 RPD,
+  `gemini-decision-1` 200 RPM / 10K RPD (per project).
 
 ## Conventions
 

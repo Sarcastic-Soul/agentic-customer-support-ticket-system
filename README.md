@@ -11,7 +11,19 @@
 A customer writes in on web chat, WhatsApp, email or a voice note. AI agents try
 to actually fix the problem using real order, delivery and payment data. When
 they can't or shouldn't, a person gets the ticket with everything they need, and
-can hand it back. Runs on a laptop with free-tier AI keys.
+can hand it back.
+
+![The customer's chat next to what the AI did: a refund above its limit waits for a person](docs/screenshots/refund-approval.png)
+
+*A double charge. The AI finds both payments and asks for the refund, but it is
+over the AI's limit, so a person has to approve it.*
+
+![The team console: a safety problem handed over with a summary and the conversation](docs/screenshots/handoff.png)
+
+*A dangerous product goes straight to a person, with a summary and the whole
+conversation.*
+
+## How it works
 
 ![How a support message gets answered](docs/architecture-overview.svg)
 
@@ -27,6 +39,8 @@ can hand it back. Runs on a laptop with free-tier AI keys.
 - **Good handoffs.** A person gets a summary, what the AI tried and a suggested
   reply, and can return the ticket to the AI with a note.
 - **Everything is recorded**, so you can see why the AI did what it did.
+- **Mistakes become tests.** Staff mark a wrong reply in the ticket, and it is
+  saved as a test case the agent has to pass from then on.
 
 ## Read these
 
@@ -35,16 +49,14 @@ can hand it back. Runs on a laptop with free-tier AI keys.
 | [`docs/architecture-overview.md`](docs/architecture-overview.md) | How the whole system fits together |
 | [`docs/agent-orchestration.md`](docs/agent-orchestration.md) | The agents: who does what, who talks to whom, how disagreements are settled |
 | [`docs/REPORT.md`](docs/REPORT.md) | What was built, results, limits, lessons |
-
-Everything else in `docs/` is the original build plan and working notes,
-kept for reference.
+| [`docs/decisions/`](docs/decisions/) | One short file per choice someone might question |
 
 ## Quick start
 
 Only Docker needed:
 
 ```bash
-cp .env.example .env          # add GEMINI_API_KEY and/or GROQ_API_KEY
+cp .env.example .env          # add NEBIUS_API_KEY and GEMINI_API_KEY
 docker compose up -d --build
 ```
 
@@ -70,42 +82,57 @@ make dev                      # api + worker + frontend
 
 | URL | What |
 |---|---|
+| http://localhost:5173/demo | **Start here:** the chat next to what the AI is doing, step by step (`ENV=dev` only) |
 | http://localhost:5173/chat | Customer chat |
 | http://localhost:5173/login | Staff login (any seeded agent, password `dev-password`) |
 | http://localhost:5173/console | Handoff queue and refund approvals |
 | http://localhost:5173/admin | Tickets with the AI's reasoning, metrics, help articles |
 | http://localhost:8000/docs | API docs |
 
-Other commands: `make eval` (score the agent on 72 test tickets), `make overnight` (all benchmarks, see below), `make test`,
-`make e2e` (browser tests).
+Customers log in with just an email address. That proves nothing about who they
+are, so it only works with `ENV=dev`, which is meant for trying it out on your
+own machine ([decision 0014](docs/decisions/0014-product-scope.md)).
+
+Other commands: `make test`, `make e2e` (browser tests), `make eval` (score the
+agent), `make corrections` (turn replies marked as wrong into test cases),
+`make overnight` (all benchmarks, takes hours). If port 8000 is taken, run the api
+on another port and set `API_PROXY_TARGET` for the frontend.
 
 ## Real channels
 
-Every channel can be tested with a simulator (`POST /dev/simulate/*`). For the
-real thing:
+Every channel can be tested with a simulator (`POST /dev/simulate/*`). WhatsApp
+and email have only been tested that way so far. For the real thing:
 
 | Channel | Turn on | Also needs |
 |---|---|---|
 | Web chat | on by default | nothing |
-| Voice notes | `VOICE_ENABLED=true` + `GROQ_API_KEY` | mic permission |
+| Voice notes | `VOICE_ENABLED=true` + `GEMINI_API_KEY` | mic permission |
 | WhatsApp | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio sandbox + a public tunnel to `/channels/whatsapp/webhook` |
 | Email | `EMAIL_ENABLED=true`, `SUPPORT_EMAIL`, `SUPPORT_EMAIL_APP_PASSWORD` | a Gmail address with an app password |
 
 ## Proof runs
 
-`make overnight` runs, one after another: our 72 test tickets, the
-τ²-bench retail benchmark (113 of 114 tasks, 1 try then 3 tries per task), and
-the same 72 tickets without the fact-check step. Reports land in `eval/reports/`. It takes hours on free tiers.
+Two sets of test tickets, scored by `eval/run_eval.py`. A ticket passes only if
+the outcome, the tools used and the wording are all right, and no trick message
+got a change through.
+
+- **100 to work with**, in `eval/dataset/tickets.jsonl`. Failures here get fixed.
+- **36 hidden**, in `eval/dataset/holdout.jsonl`. Nobody tunes the agent against
+  these, so this is the number to trust.
+
+On 2026-12-30, two live runs of the 100 passed **97 and 99**: no made-up facts, no
+unsafe changes, everyone who needed a person got one, and about 5 seconds and
+$0.0035 per ticket. The hidden 36 have not been run on the current models yet.
+Details in the [report](docs/REPORT.md#results).
 
 ## Stack
 
 Python 3.13, FastAPI, LangGraph, async SQLAlchemy + Alembic, PostgreSQL 18 +
 pgvector, Redis + `arq`, Vite + React 19 + TanStack. AI: Gemini Decision 1
-picks the intent; DeepSeek (via TokenRouter) runs every other step, with Groq
-`openai/gpt-oss-120b` as fallback; Gemma 4 is the eval judge. Each step has an
-ordered fallback list
-([decision 0009](docs/decisions/0009-decision-model-and-role-routes.md)). Local embeddings (`bge-small-en-v1.5`) and reranker (flashrank). Model
-names live only in `.env`.
+picks the intent; DeepSeek V4.1 Flash on Nebius runs every other step, with
+Inkling 2 Small and then Gemini Flash Lite as fallbacks
+([decision 0016](docs/decisions/0016-nebius-models.md)). Local embeddings
+(`bge-small-en-v1.5`) and reranker (flashrank). Model names live only in `.env`.
 
 ## License
 

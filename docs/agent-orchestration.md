@@ -50,8 +50,8 @@ wherever a wrong guess would be costly.
 
 | Step | Code name | AI? | What it does |
 |---|---|---|---|
-| Understand | `prepare`, `classify` | yes | Loads the last 10 messages. Picks what the customer wants from a fixed list of 19 intents (e.g. `order_cancel`, `refund_request`), how sure it is, and a second intent if the message asks for two things. |
-| Safety check | `hard_route` | no | Sends legal threats, signs of distress and "let me talk to a human" straight to a person. If the AI is unsure (confidence below 0.6), it asks the customer one question instead. |
+| Understand | `prepare`, `classify` | yes | Loads the last 10 messages. Picks what the customer wants from a fixed list of 24 intents (e.g. `order_cancel`, `refund_request`), how sure it is, and a second intent if the message asks for two things. |
+| Safety check | `hard_route` | no | Sends five kinds of message straight to a person: asking for one, legal threats, distress, a dangerous product, a stolen account. Clear wording is matched by code, the rest by the intent label. If the AI is unsure (confidence below 0.6), it asks the customer one question instead. |
 | Pick specialists | `supervisor` | no | A fixed table maps each intent to its specialist. No AI guessing, so it is always clear who handled what. |
 | Search help articles | `retrieve` | no | Finds relevant policy text by meaning and by keyword, then reranks. Plain policy questions are answered from this alone. |
 | Orders agent | `specialist` | yes | Cancel, change or return an order. |
@@ -59,10 +59,11 @@ wherever a wrong guess would be costly.
 | Payments agent | `specialist` | yes | Refunds, failed payments, invoices, billing disputes. |
 | Settle disagreements | `reconcile` | no | Looks at all specialists' findings and proposals together and applies the conflict rules below. |
 | Carry out actions | `commit` | no | Does the proposals that survived, checking every rule again on fresh data first. |
-| Write reply | `answer` | yes | Writes the reply using only the data found and the help articles, with citations. Also writes clarifying questions. |
+| Write reply | `answer` | yes | Writes the reply using only the data found and the help articles, with source marks for the fact-check and the run trace (removed before sending). Also writes clarifying questions. |
 | Fact-check | `verify` | yes | A second AI pass: is every claim backed by the data, does it answer the question, is it within policy? If not, the reply is rewritten (up to 2 times). |
 | Send | `respond` | no | Saves and sends the reply, updates the ticket, and records tokens and cost. |
-| Hand off | `escalate` | summary only | Builds the handoff packet for a person, tells the customer, and pauses. |
+| Hand off | `escalate` | summary only | Builds the handoff packet for a person and tells the customer. |
+| Wait | `wait_for_person` | no | Pauses until the person hands the ticket back. |
 
 ## The three specialists
 
@@ -162,8 +163,9 @@ The AI tries not to hand off without need:
   waiting time in the data has passed (24 hours after "delivered", or more
   than 3 days late).
 
-It always hands off for: asking for a human, distress, legal or chargeback
-language, 4 AI turns without a fix, a reply that fails the fact-check twice,
+It always hands off for: asking for a human, distress, a legal threat, a
+dangerous product, an account someone else is using
+([0012](decisions/0012-who-decides-on-a-person.md)), 4 AI turns without a fix, a reply that fails the fact-check twice,
 no answer after 2 questions, or a disagreement no rule fits.
 
 **The handoff packet** has a short AI-written summary. Everything else is taken
@@ -173,7 +175,13 @@ unsent draft as a suggested reply.
 
 **Pause and resume.** The agent pauses mid-run (LangGraph `interrupt()`) with its
 full state saved in Postgres. If the person hands it back with a note, the agent
-continues from that point and writes the reply using the note.
+continues from that point and writes the reply using the note. It also reads what
+the person and the customer said in between. If the customer asks for a person
+again later, they get one again. If the AI fails while taking a ticket back, the
+ticket stays with the person and the console says so.
+
+**When a ticket is done.** One day with no new message after the AI's answer
+closes it ([0015](decisions/0015-when-a-ticket-is-done.md)).
 
 ## Limits
 

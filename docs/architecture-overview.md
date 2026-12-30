@@ -60,8 +60,8 @@ channel's style (short and plain for WhatsApp and voice).
 - **Approvals.** A refund the AI may not approve alone waits in an approval
   queue. A person approves or rejects it in one click. The AI keeps the
   conversation.
-- **Handoffs.** For legal threats, distress, "let me talk to a human", or when
-  the AI is stuck, the ticket goes to the console with a handoff packet:
+- **Handoffs.** For legal threats, distress, dangerous products, stolen accounts,
+  "let me talk to a human", or when the AI is stuck, the ticket goes to the console with a handoff packet:
   summary, customer data, what the AI tried, and a suggested reply. The agent
   pauses and saves its state.
 - **Handing back.** The person can reply directly, or return the ticket to the
@@ -78,7 +78,8 @@ channel's style (short and plain for WhatsApp and voice).
   deny.
 - Hard limits stop runaway loops: 5 tool calls per message, 4 AI turns per
   ticket.
-- AI model names live only in `.env`. Gemini is used first, Groq if it fails.
+- AI model names live only in `.env`. Gemini picks the intent, DeepSeek on
+  Nebius does the rest, and each step has fallbacks if a model is down.
 
 ## What gets recorded
 
@@ -101,7 +102,7 @@ that?" screen in the admin console and the evaluation harness. Langfuse
 - **Data:** PostgreSQL 18 with pgvector, Redis.
 - **Search:** pgvector + Postgres full-text, then a flashrank reranker.
 - **Frontend:** Vite, React, TanStack Router and Query.
-- **Processes:** `api` and `worker` (the worker also runs the email poll cron). One Postgres, one Redis.
+- **Processes:** `api` and `worker` (the worker also checks for new email, retries unsent replies and closes quiet tickets). One Postgres, one Redis.
 
 ## Where to look in the code
 

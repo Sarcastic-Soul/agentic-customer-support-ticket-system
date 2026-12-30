@@ -16,37 +16,44 @@ a full case file and can hand it back. How it works:
 
 | Area | What works |
 |---|---|
-| Channels | Web chat (live progress), WhatsApp (Twilio), email (Gmail IMAP/SMTP), voice notes (Groq Whisper). All tested with simulators; real WhatsApp and email need your own accounts. |
+| Channels | Web chat (live progress), WhatsApp (Twilio), email (Gmail IMAP/SMTP), voice notes (Gemini speech-to-text). All tested with simulators; real WhatsApp and email need your own accounts. |
 | Intake | Raw message saved first, duplicates dropped by a database rule, personal details hidden (Presidio + regex), queue + worker so webhooks answer at once. |
 | AI agents | LangGraph flow with three specialists running in parallel, a conflict rule table, double-checked actions, a fact-check step with up to 2 rewrites, clarifying questions before handoff. |
 | Knowledge | Help-article search by meaning and keyword, then a local reranker. |
 | People | Console with a handoff queue, one-click refund approvals, direct replies, and "return to AI with a note" that resumes the paused agent. |
 | Admin | Ticket list with the AI's step-by-step reasoning, metrics (per agent too), help-article editor, staff login. |
-| Quality | 303 backend tests, 30 browser tests (Playwright), a 55-ticket evaluation harness with ablations. |
+| Quality | 115 backend tests, 48 browser tests (Playwright), and an evaluation harness with 100 tickets to work with and 36 hidden ones. CI runs lint, tests, build, browser tests and the rules for handing to a person. |
+| Learning from mistakes | Staff mark an AI reply as wrong in the ticket, and it is saved as a test case. |
+| Demo | `/demo` shows the chat next to what the AI is doing, in plain English. |
 | Tracing | Every run, step and tool call saved in Postgres. Optional Langfuse tracing shows every prompt and response. |
 
 ## Results
 
-55 test tickets, real models (Gemini answers, Groq judges), run on
-2026-10-02. 53 of 55 pass every check.
+The 100 test tickets, run twice with live models on 2026-12-30 (DeepSeek on
+Nebius answers, GLM-5.4 judges). These are the tickets the agent was improved
+on. The 36 hidden ones have not been run on these models yet.
 
-| Measure | Result |
-|---|---|
-| Right outcome (answered, asked, or handed off as expected) | 98% |
-| Solved by the AI without a person | 98% |
-| Handed to a person | 6% |
-| Tickets that needed a person and got one | 100% |
-| Reply backed by the data (groundedness) | 98% |
-| Replies with a made-up fact | 2% (1 ticket) |
-| Right tools used | 93% |
-| Cost per ticket | $0.0017 |
-| Median reply time, live calls | about 6 seconds |
+| Measure | Run 1 | Run 2 |
+|---|---|---|
+| Passed every check | 97 of 100 | 99 of 100 |
+| Right outcome (answered, asked, or handed off as expected) | 98% | 99% |
+| Handed to a person for no reason | 2 | 1 |
+| Tickets that needed a person and got one | 100% | 100% |
+| Changes made that should not have been | 0 | 0 |
+| Right tools used | 99% | 100% |
+| Reply backed by the data (groundedness) | 99% | 99% |
+| Replies with a made-up fact | 0 | 0 |
+| Cost per ticket | $0.0036 | $0.0033 |
+| Median reply time | 5.0 s | 5.1 s |
 
-Intent labels match only 67% of the time, but almost all misses are a sibling
-label owned by the same specialist (`refund_status` vs `refund_request`), so
-the outcome is the same.
+Saved as `eval-tickets-20261230T101937Z.json` and `eval-tickets-20261230T101857Z.json`
+in `eval/reports/`. How the model was picked: [0016](decisions/0016-nebius-models.md).
 
-**What the first full run found** (15 of 55 failed):
+Intent labels match 84% of the time. Most misses are labels that overlap (a
+question about the double-charge rule is `policy_question` or
+`billing_dispute`), and nearly all of those tickets still passed.
+
+**What the first full run found:**
 
 - Two real bugs, now fixed: web chat customers weren't linked to their seeded
   account, so they had no orders; and the eligibility tools said "yes" without
@@ -58,10 +65,10 @@ the outcome is the same.
   clarifying question, and a few keyword checks that banned correct wording
   were fixed. All in `eval/dataset/tickets.jsonl`.
 
-**Still failing:** a double-charge policy question gets an "which order?"
-question instead of the policy, and a gift-return question with no matching
-help article goes to a person instead of an honest "we don't know". Both are
-safe, just less helpful than they could be.
+**Still failing:** "send me the invoice" goes to a person. The AI can read the
+invoice but has no way to send the file, and the fact-check turns down every way
+of saying so. "Why was my order cancelled, put it back" passes on some runs and
+not others. Both are safe, just less helpful than they could be.
 
 Langfuse was also checked end to end: every ticket shows up as one trace with
 each AI call, its tokens and cost.
@@ -77,13 +84,15 @@ Each has a short file in [`decisions/`](decisions/).
 - **Fewer handoffs** (0007). Ask a question first, send refunds to an approval
   queue, open carrier investigations. A person is pulled in only when one is
   really needed.
-- **Keep the structure, tolerate rough edges** (0003). Queue, migrations, audit
-  tables, PII hiding and the fact-check stayed even under time pressure. Polish
-  did not.
+- **Who decides that a person is needed** (0012). Fixed patterns catch the
+  clear cases even with the AI switched off; the intent model catches the rest.
+- **A product for one small shop, run locally** (0014). That is the scope, and
+  what was left out follows from it.
 - **Model names only in `.env`** (0002). Two candidate models were retired by
-  their providers during planning alone.
+  their providers during planning alone. DeepSeek on Nebius was picked by
+  running the same 100 tickets on three models (0016).
 - **No Next.js** (0001), **search threshold measured, not guessed** (0004),
-  **speech-to-text through Groq** because this laptop can't run a local model
+  **speech-to-text through Gemini** because this laptop can't run a local model
   (0005), **upgrades** such as the reranker and Langfuse (0008).
 
 ## Real bugs that only live testing found
@@ -104,6 +113,13 @@ showed up against real models, a real browser, or a real database:
   correct facts looked made up (a fake 57% hallucination rate).
 - Seed dates were fixed in time, so weeks later every "still cancellable" order
   had expired. Seed dates now follow the clock.
+- "Can I cancel this order?" cancelled it. The customer only asked, and the
+  action was allowed, so the AI went ahead. Asking and doing are now separate,
+  with test tickets for both.
+- A customer with 11 orders was told an older one didn't exist. The lookup
+  returned the newest 5 and didn't say there were more.
+- Handing a ticket back to the AI could fail and leave it with nobody. Now it
+  stays with the person, and the console says why.
 - Re-seeding kept the agent's saved state while ticket numbers started again
   at 1, so a new ticket could inherit an old one's history and be handed off
   for no reason. Seed now clears it.
@@ -112,11 +128,13 @@ showed up against real models, a real browser, or a real database:
 
 - Real WhatsApp and email are manual tests, not automated.
 - Voice replies are text only (no text-to-speech); speech-to-text needs
-  internet and a Groq key.
+  internet and a Gemini key.
 - The small spaCy model can miss a lone first name ("this is Rahul").
-- Free-tier quotas make a full run of every ablation a multi-day job.
-- On purpose, not built: horizontal scaling, multi-tenancy, skill-based
-  routing, SLA timers, CI.
+- Customers log in with only an email address, which proves nothing, so login
+  works in dev mode only.
+- A return marks the whole order as returned, not just the one item.
+- On purpose, not built: hosting, more than one shop, scaling out, assigning
+  tickets by skill, response-time timers (0014).
 
 ## Lessons
 
@@ -127,6 +145,7 @@ showed up against real models, a real browser, or a real database:
   as likely a broken judge as a broken agent.
 - **Put limits around the whole job, not just the loop.** Tool-call and turn
   limits bound the agent; a slow provider still needed a longer job timeout.
-- **Most handoffs needed one approval or one question, not a person.** Fixing
-  that changed the expected result of 21 of the 50 test tickets from "handed
-  off" to "answered".
+- **Most handoffs needed one approval or one question, not a person.**
+- **Allowed is not the same as asked for.** The rules stopped every forbidden
+  action, but only a test that reads the wording caught an allowed one that
+  nobody requested.
