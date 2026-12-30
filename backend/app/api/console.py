@@ -421,7 +421,7 @@ async def approve_refund(
         ))
     await _save_and_notify(
         session, ticket,
-        f"Good news - your refund of {refund.amount} has been approved. Refunds to the "
+        f"Good news - your refund of ₹{refund.amount:,.2f} has been approved. Refunds to the "
         "original payment method take 5-7 business days to show up.",
     )
     return {"approved": True}
