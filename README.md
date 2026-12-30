@@ -14,6 +14,10 @@ shouldn't, a person gets the ticket with everything they need, and can hand it
 back. WhatsApp and email are built too, but have only been tested with
 simulators, not real accounts.
 
+**[Watch the demo (2 min)](https://youtu.be/U8FB8sBdMME)**
+
+[![Demo video: would you let AI give refunds?](docs/screenshots/demo-video.jpg)](https://youtu.be/U8FB8sBdMME)
+
 ![The customer's chat next to what the AI did: a refund above its limit waits for a person](docs/screenshots/refund-approval.png)
 
 *A double charge. The AI finds both payments and asks for the refund, but it is
