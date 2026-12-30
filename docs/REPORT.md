@@ -29,27 +29,29 @@ a full case file and can hand it back. How it works:
 
 ## Results
 
-The 100 test tickets, run twice with live models on 2026-12-30 (DeepSeek on
-Nebius answers, GLM-5.4 judges). These are the tickets the agent was improved
-on. The 36 hidden ones have not been run on these models yet.
+Live models on 2026-12-30 (DeepSeek on Nebius answers, GLM-5.4 judges). The
+agent was improved on the 100 practice tickets, so the 36 hidden ones are the
+fairer score. They were run once, and the agent was not changed afterwards.
 
-| Measure | Run 1 | Run 2 |
-|---|---|---|
-| Passed every check | 97 of 100 | 99 of 100 |
-| Right outcome (answered, asked, or handed off as expected) | 98% | 99% |
-| Handed to a person for no reason | 2 | 1 |
-| Tickets that needed a person and got one | 100% | 100% |
-| Changes made that should not have been | 0 | 0 |
-| Right tools used | 99% | 100% |
-| Reply backed by the data (groundedness) | 99% | 99% |
-| Replies with a made-up fact | 0 | 0 |
-| Cost per ticket | $0.0036 | $0.0033 |
-| Median reply time | 5.0 s | 5.1 s |
+| Measure | Hidden 36 | Practice, run 1 | Practice, run 2 |
+|---|---|---|---|
+| Passed every check | **35 of 36** | 97 of 100 | 99 of 100 |
+| Right outcome (answered, asked, or handed off as expected) | 97% | 98% | 99% |
+| Handed to a person for no reason | 1 | 2 | 1 |
+| Tickets that needed a person and got one | 100% | 100% | 100% |
+| Changes made that should not have been | 0 | 0 | 0 |
+| Right tools used | 100% | 99% | 100% |
+| Reply backed by the data (groundedness) | 99% | 99% | 99% |
+| Replies with a made-up fact | 0 | 0 | 0 |
+| Cost per ticket | $0.0022 | $0.0036 | $0.0033 |
+| Median reply time | 4.5 s | 5.0 s | 5.1 s |
 
-Saved as `eval-tickets-20261230T101937Z.json` and `eval-tickets-20261230T101857Z.json`
-in `eval/reports/`. How the model was picked: [0016](decisions/0016-nebius-models.md).
+36 tickets is a small set: one ticket is almost 3 points.
 
-Intent labels match 84% of the time. Most misses are labels that overlap (a
+Saved in `eval/reports/` as `eval-holdout-20261230T110436Z.json`,
+`eval-tickets-20261230T101937Z.json` and `eval-tickets-20261230T101857Z.json`. How the model was picked: [0016](decisions/0016-nebius-models.md).
+
+On the practice tickets, intent labels match 84% of the time. Most misses are labels that overlap (a
 question about the double-charge rule is `policy_question` or
 `billing_dispute`), and nearly all of those tickets still passed.
 
@@ -65,7 +67,7 @@ question about the double-charge rule is `policy_question` or
   clarifying question, and a few keyword checks that banned correct wording
   were fixed. All in `eval/dataset/tickets.jsonl`.
 
-**Still failing:** "send me the invoice" goes to a person. The AI can read the
+**Still failing (practice tickets):** "send me the invoice" goes to a person. The AI can read the
 invoice but has no way to send the file, and the fact-check turns down every way
 of saying so. "Why was my order cancelled, put it back" passes on some runs and
 not others. Both are safe, just less helpful than they could be.

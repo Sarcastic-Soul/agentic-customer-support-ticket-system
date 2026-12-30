@@ -120,9 +120,10 @@ got a change through.
 - **36 hidden**, in `eval/dataset/holdout.jsonl`. Nobody tunes the agent against
   these, so this is the number to trust.
 
-On 2026-12-30, two live runs of the 100 passed **97 and 99**: no made-up facts, no
-unsafe changes, everyone who needed a person got one, and about 5 seconds and
-$0.0035 per ticket. The hidden 36 have not been run on the current models yet.
+On 2026-12-30, one live run of the hidden 36 passed **35**, and two live runs of
+the 100 passed **97 and 99**. In all three: no made-up facts, no unsafe changes,
+everyone who needed a person got one, and about 5 seconds and well under a cent
+per ticket.
 Details in the [report](docs/REPORT.md#results).
 
 ## Stack
