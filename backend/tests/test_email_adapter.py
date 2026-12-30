@@ -65,10 +65,13 @@ async def test_a_reply_goes_to_the_customer_in_the_same_thread(session):
             ("one@mail.example.com", "Order missing", "Re: Order missing"),
             ("two@mail.example.com", "Re: Order missing", "Re: Order missing"),
         ]:
-            await _make_thread(session, thread_id=thread, subject=subject)
+            conversation = await _make_thread(session, thread_id=thread, subject=subject)
             with patch.object(adapter, "_send_sync") as smtp:
                 await adapter.send(
-                    OutboundMessage(channel="email", external_thread_id=thread, text="On its way.")
+                    OutboundMessage(
+                        channel="email", external_thread_id=thread,
+                        conversation_id=conversation.id, text="On its way.",
+                    )
                 )
             mail = smtp.call_args.args[0]
             assert mail["To"] == f"{thread.replace('@', '-at-')}@example.com"
@@ -115,9 +118,11 @@ class _Mailbox:
             factory = patch(f"{module}.async_session_factory").start()
             factory.return_value.__aenter__.return_value = session
 
-    async def write(self, message_id: str, *, subject: str, answering=None) -> Message:
+    async def write(
+        self, message_id: str, *, subject: str, answering=None, sender="asha@mail.example.com"
+    ) -> Message:
         mail = EmailMessage()
-        mail["From"], mail["Subject"] = "Asha <asha@mail.example.com>", subject
+        mail["From"], mail["Subject"] = sender, subject
         mail["Message-ID"] = f"<{message_id}>"
         if answering is not None:  # RFC 5322: their References, then their Message-ID
             mail["In-Reply-To"] = answering["Message-ID"]
@@ -137,7 +142,8 @@ class _Mailbox:
         conversation = await self.session.get(Conversation, message.conversation_id)
         receipt = await self.adapter.send(
             OutboundMessage(
-                channel="email", external_thread_id=conversation.external_thread_id, text="Soon."
+                channel="email", external_thread_id=conversation.external_thread_id,
+                conversation_id=conversation.id, text="Soon.",
             )
         )
         assert receipt.ok, receipt.detail
@@ -180,3 +186,20 @@ async def test_writing_again_in_an_old_thread_still_gets_a_reply(mailbox, sessio
     assert reply["To"] == "asha@mail.example.com"
     assert reply["In-Reply-To"] == "<old2@mail.example.com>"
     assert reply["Subject"] == "Re: Late now"
+
+
+async def test_someone_else_in_the_thread_is_not_treated_as_the_first_customer(mailbox, session):
+    """A cc or a forward is enough to reply into another customer's thread."""
+    first = await mailbox.write("cc1@mail.example.com", subject="Order missing")
+    reply = await mailbox.answer(first)
+    other = await mailbox.write(
+        "cc2@mail.example.com", subject="Re: Order missing", answering=reply,
+        sender="ben@mail.example.com",
+    )
+    owners = [
+        (await session.get(Conversation, m.conversation_id)).customer_id for m in (first, other)
+    ]
+    assert owners[0] != owners[1]
+    # and each answer goes to the person who asked, whoever wrote last
+    assert (await mailbox.answer(first))["To"] == "asha@mail.example.com"
+    assert (await mailbox.answer(other))["To"] == "ben@mail.example.com"

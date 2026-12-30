@@ -73,7 +73,7 @@ class EmailAdapter:
             logger.info("email_not_configured", thread_id=reply.external_thread_id)
             return DeliveryReceipt(ok=False, detail="email is not set up (no account)")
 
-        to_address, in_reply_to, subject = await self._reply_context(reply.external_thread_id)
+        to_address, in_reply_to, subject = await self._reply_context(reply.conversation_id)
         if to_address is None:
             logger.warning(
                 "email_send_no_recipient_address", thread_id=reply.external_thread_id
@@ -107,26 +107,18 @@ class EmailAdapter:
             server.send_message(msg)
 
     async def _reply_context(
-        self, external_thread_id: str
+        self, conversation_id: int | None
     ) -> tuple[str | None, str | None, str]:
         """Returns (recipient_address, in_reply_to_message_id, subject).
 
-        One thread can have several conversations (a new one opens after the
-        idle window) and one conversation several tickets, so both lookups
-        take the newest.
+        Looked up by conversation, not by thread: a thread can have several,
+        and not always from the same customer. One conversation can have
+        several tickets, so that lookup takes the newest.
         """
         async with async_session_factory() as session:
             conversation = (
-                await session.execute(
-                    select(Conversation)
-                    .where(
-                        Conversation.channel == "email",
-                        Conversation.external_thread_id == external_thread_id,
-                    )
-                    .order_by(Conversation.id.desc())
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
+                await session.get(Conversation, conversation_id) if conversation_id else None
+            )
             if conversation is None:
                 return None, None, "Support ticket update"
 

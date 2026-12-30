@@ -49,6 +49,8 @@ class InboundMessage(BaseModel):
 class OutboundMessage(BaseModel):
     channel: Channel
     external_thread_id: str
+    # Email needs it to find the recipient: two customers can share a thread
+    conversation_id: int | None = None
     text: str
     role: str = "assistant"  # assistant | human_agent - web chat labels the two differently
 

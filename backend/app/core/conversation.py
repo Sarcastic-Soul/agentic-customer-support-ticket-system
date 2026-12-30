@@ -17,11 +17,14 @@ async def get_or_open_conversation(
     session: AsyncSession, *, customer: Customer, channel: str, external_thread_id: str
 ) -> tuple[Conversation, bool]:
     """Return (conversation, created). A new conversation starts after the
-    idle window or if the thread has never been seen.
+    idle window or if this customer has never written in the thread. Someone
+    else in the same email thread (a cc, a forward) gets their own: joining the
+    first customer's would let them act on that customer's account.
     """
     result = await session.execute(
         select(Conversation)
         .where(
+            Conversation.customer_id == customer.id,
             Conversation.channel == channel,
             Conversation.external_thread_id == external_thread_id,
             Conversation.status != "closed",

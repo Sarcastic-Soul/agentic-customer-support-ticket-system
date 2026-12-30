@@ -78,6 +78,7 @@ async def deliver_pending(
                 OutboundMessage(
                     channel=adapter.channel,
                     external_thread_id=conversation.external_thread_id,
+                    conversation_id=conversation_id,
                     text=message.body,
                     role=message.role,
                 )
