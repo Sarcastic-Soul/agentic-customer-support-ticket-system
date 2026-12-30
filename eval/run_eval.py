@@ -45,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from case_data import CaseData  # noqa: E402
 
+from app.agent.checkpoint import close_checkpointer, get_checkpointer  # noqa: E402
 from app.agent.nodes.answer import format_context, format_tool_results  # noqa: E402
 from app.agent.run import run_agent  # noqa: E402
 from app.channels.base import Channel, DeliveryReceipt, OutboundMessage  # noqa: E402
@@ -178,7 +179,7 @@ async def run_case(case: dict, *, run_tag: str) -> dict:
     async with async_session_factory() as session:
         sender_external_id = await resolve_sender_identity(session, case)
         channel = case["channel"]
-        # Conversations key on (channel, external_thread_id) alone
+        # Conversations key on (customer, channel, external_thread_id)
         # (app/core/conversation.py) - a thread unique per case+run keeps
         # every case isolated even when several cases share one real
         # customer's identity for their order history.
@@ -661,6 +662,9 @@ async def main() -> None:
         print(f"Route {role}: {route}")
 
     turn_off_real_sending()
+    # On a new database the first graph run would create these tables, and with
+    # --concurrency that waits forever on the other cases' open transactions.
+    await get_checkpointer()
     data = CaseData()
     async with async_session_factory() as session:
         await data.save(session, {c["customer_id"] for c in cases if c.get("customer_id")})
@@ -758,6 +762,7 @@ async def main() -> None:
     out_path.write_text(json.dumps(report, indent=2, default=str))
     print(f"\nWrote {out_path}")
 
+    await close_checkpointer()
     await engine.dispose()
 
     if args.fail_under is not None:
