@@ -74,6 +74,7 @@ async def poll_inbox() -> int:
                 text=inbound.text,
                 external_message_id=inbound.external_message_id,
                 raw_payload=inbound.raw,
+                subject=inbound.subject,
             )
             await session.commit()
 

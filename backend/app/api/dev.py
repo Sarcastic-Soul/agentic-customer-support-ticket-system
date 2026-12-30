@@ -85,6 +85,7 @@ async def simulate_email_message(
         text=body.text,
         external_message_id=external_message_id,
         raw_payload=body.model_dump(),
+        subject=body.subject,
     )
     await session.commit()
 

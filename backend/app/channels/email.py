@@ -86,7 +86,10 @@ class EmailAdapter:
         msg["To"] = to_address
         if in_reply_to:
             msg["In-Reply-To"] = f"<{in_reply_to}>"
-            msg["References"] = f"<{in_reply_to}>"
+            # The thread's first id must stay in front: mail apps copy this list
+            # into the next reply, and thread_root_id() reads its first entry.
+            chain = dict.fromkeys([reply.external_thread_id, in_reply_to])
+            msg["References"] = " ".join(f"<{message_id}>" for message_id in chain)
         msg.set_content(reply.text)
 
         try:
@@ -106,14 +109,22 @@ class EmailAdapter:
     async def _reply_context(
         self, external_thread_id: str
     ) -> tuple[str | None, str | None, str]:
-        """Returns (recipient_address, in_reply_to_message_id, subject)."""
+        """Returns (recipient_address, in_reply_to_message_id, subject).
+
+        One thread can have several conversations (a new one opens after the
+        idle window) and one conversation several tickets, so both lookups
+        take the newest.
+        """
         async with async_session_factory() as session:
             conversation = (
                 await session.execute(
-                    select(Conversation).where(
+                    select(Conversation)
+                    .where(
                         Conversation.channel == "email",
                         Conversation.external_thread_id == external_thread_id,
                     )
+                    .order_by(Conversation.id.desc())
+                    .limit(1)
                 )
             ).scalar_one_or_none()
             if conversation is None:
@@ -136,7 +147,7 @@ class EmailAdapter:
                         Message.conversation_id == conversation.id,
                         Message.direction == "inbound",
                     )
-                    .order_by(Message.created_at.desc())
+                    .order_by(Message.created_at.desc(), Message.id.desc())
                     .limit(1)
                 )
             ).scalar_one_or_none()
@@ -144,7 +155,10 @@ class EmailAdapter:
 
             ticket = (
                 await session.execute(
-                    select(Ticket).where(Ticket.conversation_id == conversation.id)
+                    select(Ticket)
+                    .where(Ticket.conversation_id == conversation.id)
+                    .order_by(Ticket.id.desc())
+                    .limit(1)
                 )
             ).scalar_one_or_none()
             subject = "Support ticket update"

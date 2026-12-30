@@ -21,6 +21,7 @@ async def ingest_message(
     text: str,
     external_message_id: str,
     raw_payload: dict,
+    subject: str | None = None,
 ) -> Message | None:
     """Persist the raw event, dedupe on (channel, external_message_id), resolve
     identity, thread the conversation, open/attach a ticket, and store the
@@ -53,6 +54,8 @@ async def ingest_message(
         session, customer=customer, channel=channel, external_thread_id=external_thread_id
     )
     ticket, _ = await get_or_open_ticket(session, conversation=conversation, channel=channel)
+    if subject and not ticket.subject:
+        ticket.subject = " ".join(subject.split())  # a line break can't go in a mail header
 
     # Assign the relationship object (not just conversation_id) so callers can
     # read message.conversation without triggering an async lazy-load.

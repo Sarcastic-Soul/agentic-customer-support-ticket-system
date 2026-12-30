@@ -5,6 +5,8 @@ lookup). Tested against the real session fixture for the lookup logic; the
 SMTP call itself is mocked, no real mailbox needed.
 """
 
+from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
 from unittest.mock import patch
 
 import pytest
@@ -12,6 +14,7 @@ import pytest
 from app.channels.base import OutboundMessage
 from app.channels.email import EmailAdapter
 from app.models import Conversation, Customer, CustomerIdentity, Message, Ticket
+from app.workers import email_poll
 
 
 @pytest.fixture(autouse=True)
@@ -97,3 +100,83 @@ async def test_sending_reports_what_happened(monkeypatch):
     with patch.object(adapter, "_send_sync") as smtp:
         receipt = await adapter.send(reply)
     assert not smtp.called and not receipt.ok and "not set up" in receipt.detail
+
+
+class _Mailbox:
+    """A customer's mail app talking to the real poll job and the real send()."""
+
+    def __init__(self, session, monkeypatch):
+        self.session, self.monkeypatch, self.sent = session, monkeypatch, []
+        self.adapter = EmailAdapter()
+        monkeypatch.setattr(self.adapter, "_send_sync", self.sent.append)
+        monkeypatch.setattr(email_poll.settings, "email_enabled", True)
+        monkeypatch.setattr(session, "commit", session.flush)
+        for module in ("app.channels.email", "app.workers.email_poll"):
+            factory = patch(f"{module}.async_session_factory").start()
+            factory.return_value.__aenter__.return_value = session
+
+    async def write(self, message_id: str, *, subject: str, answering=None) -> Message:
+        mail = EmailMessage()
+        mail["From"], mail["Subject"] = "Asha <asha@mail.example.com>", subject
+        mail["Message-ID"] = f"<{message_id}>"
+        if answering is not None:  # RFC 5322: their References, then their Message-ID
+            mail["In-Reply-To"] = answering["Message-ID"]
+            mail["References"] = f"{answering['References']} {answering['Message-ID']}"
+        mail.set_content("Where is my order?")
+        self.monkeypatch.setattr(email_poll, "_fetch_unseen_sync", lambda: [mail.as_bytes()])
+        stored = []
+
+        async def enqueue(message_id):
+            stored.append(await self.session.get(Message, message_id))
+
+        self.monkeypatch.setattr(email_poll, "enqueue_handle_message", enqueue)
+        assert await email_poll.poll_inbox() == 1
+        return stored[0]
+
+    async def answer(self, message: Message) -> EmailMessage:
+        conversation = await self.session.get(Conversation, message.conversation_id)
+        receipt = await self.adapter.send(
+            OutboundMessage(
+                channel="email", external_thread_id=conversation.external_thread_id, text="Soon."
+            )
+        )
+        assert receipt.ok, receipt.detail
+        mail = self.sent[-1]
+        mail["Message-ID"] = f"<reply-{len(self.sent)}@shop.example.com>"
+        return mail
+
+
+@pytest.fixture
+def mailbox(session, monkeypatch):
+    yield _Mailbox(session, monkeypatch)
+    patch.stopall()
+
+
+async def test_a_long_email_thread_stays_one_ticket(mailbox):
+    first = await mailbox.write("m1@mail.example.com", subject="Order missing")
+    reply = await mailbox.answer(first)
+    assert reply["Subject"] == "Re: Order missing"
+
+    for number in (2, 3, 4):
+        message = await mailbox.write(
+            f"m{number}@mail.example.com", subject=reply["Subject"], answering=reply
+        )
+        assert message.conversation_id == first.conversation_id, f"email {number}"
+        reply = await mailbox.answer(message)
+        assert reply["Subject"] == "Re: Order missing"
+        assert reply["In-Reply-To"] == f"<m{number}@mail.example.com>"
+
+
+async def test_writing_again_in_an_old_thread_still_gets_a_reply(mailbox, session):
+    first = await mailbox.write("old1@mail.example.com", subject="Order missing")
+    reply = await mailbox.answer(first)
+    conversation = await session.get(Conversation, first.conversation_id)
+    conversation.last_message_at = datetime.now(UTC) - timedelta(days=30)
+    await session.flush()
+
+    again = await mailbox.write("old2@mail.example.com", subject="Re: Late now", answering=reply)
+    assert again.conversation_id != first.conversation_id
+    reply = await mailbox.answer(again)
+    assert reply["To"] == "asha@mail.example.com"
+    assert reply["In-Reply-To"] == "<old2@mail.example.com>"
+    assert reply["Subject"] == "Re: Late now"
