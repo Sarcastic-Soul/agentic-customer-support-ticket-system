@@ -65,7 +65,7 @@ corrections:
 	$(BACKEND) python ../eval/export_corrections.py
 
 # Overnight proof run: our cases, tau2-bench retail, no-verify ablation.
-# Sequential on purpose (free tiers reject parallel load). See the script header.
+# Takes hours. See the script header.
 overnight:
 	scripts/overnight_eval.sh
 

@@ -168,7 +168,7 @@ type Call = { result: object; args?: object; denied?: string };
 function demoStep(ordinal: number, node: string, latency: number | null, output: object, agent: string | null = null, calls: Record<string, Call> = {}) {
   return {
     ...step(ordinal, node, agent),
-    model: latency && node !== "commit" ? "groq:openai/gpt-oss-120b" : null,
+    model: latency && node !== "commit" ? "nebius:deepseek-ai/DeepSeek-V4.1-Flash-1214" : null,
     latency_ms: latency,
     output,
     tool_calls: Object.entries(calls).map(([tool_name, c]) => ({

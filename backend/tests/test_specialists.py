@@ -1,5 +1,8 @@
 """Which specialists work a message, and what each may do. Pure functions."""
 
+from datetime import date
+
+from app.agent.prompts import load_prompt
 from app.agent.specialists import (
     GENERALIST,
     SPECIALISTS,
@@ -35,3 +38,14 @@ def test_only_payments_can_touch_money():
     assert set(tools_for(GENERALIST)) == set(all_tools())
     assert prompt_for(GENERALIST) == "act"
     assert all(prompt_for(name) == f"specialist_{name}" for name in SPECIALISTS)
+
+
+def test_the_ai_is_told_todays_date():
+    """Without it, "is it coming today?" got "I can't confirm that's today"."""
+    message = dict(intent="", history="", message="")
+    facts = dict(context="", tool_results="", message="")
+    today = f"Today is {date.today():%A %-d %B %Y}."
+    assert today in load_prompt("answer", intent="", history="", extra_guidance="", **facts)
+    assert today in load_prompt("verify", draft="", **facts)
+    for name in SPECIALISTS:
+        assert today in load_prompt(prompt_for(name), secondary_intent="", **message)

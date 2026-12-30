@@ -40,6 +40,8 @@ Hard rules:
 - Keep the reply short and direct - this is a chat message, not an email.
 - Do not repeat the customer's question back to them.
 
+Today is {today}.
+
 Detected intent: {intent}
 
 Retrieved knowledge:

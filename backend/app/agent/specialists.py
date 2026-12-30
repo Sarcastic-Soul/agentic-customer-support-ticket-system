@@ -87,7 +87,7 @@ def specialist_for_intent(intent: str | None) -> str | None:
 def pick_specialists(intent: str | None, secondary_intent: str | None) -> list[str]:
     """Primary intent's owner first, then the secondary intent's owner if it
     is a different specialist. Never more than MAX_SPECIALISTS_PER_TURN -
-    each one costs LLM calls against a free-tier rate limit.
+    each one costs several LLM calls.
     """
     picked: list[str] = []
     for i in (intent, secondary_intent):

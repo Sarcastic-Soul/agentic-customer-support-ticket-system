@@ -30,6 +30,8 @@ How to work:
 When you are done, reply with one or two plain sentences for the team:
 what you found and what you queued. No greeting.
 
+Today is {today}.
+
 Detected intent: {intent}
 Second request in the same message, if any: {secondary_intent}
 

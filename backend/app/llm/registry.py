@@ -1,12 +1,12 @@
 """The one place every LLM call in this project goes through. Model ids live
 in .env, read here and nowhere else - swapping a deprecated model, or moving
-a role from Gemini to Groq, is a config change, not a code change. Two
-providers have already been deprecated out from under this project during
-planning (see docs/decisions/0002-model-selection.md); this module is why
-that cost a config line instead of a refactor.
+a role to another provider, is a config change, not a code change. Providers
+have already retired models out from under this project (see
+docs/decisions/0002-model-selection.md); this module is why that cost a
+config line instead of a refactor.
 
-Retries with jitter on the primary provider, then falls back to the
-secondary provider on repeated failure. Every call's timing and token usage
+Each role has a route: an ordered list of provider:model. Retries with jitter
+on the first, then moves down the list. Every call's timing and token usage
 is returned so callers (the graph nodes) can record it into agent_steps.
 """
 
@@ -19,7 +19,6 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.tools import BaseTool
 from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_groq import ChatGroq
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
 
@@ -31,15 +30,13 @@ from app.logging import get_logger
 
 logger = get_logger(__name__)
 
-# Free-tier RPM ceilings, measured against the real usage dashboards (Google
-# AI Studio / Groq console), not documentation guesses. Missing from this map (stub, any model not
-# listed) means "don't pace it".
+# Free-tier RPM ceilings for the Gemini fallback, measured against the real
+# usage dashboard (Google AI Studio), not documentation guesses. Missing from
+# this map (stub, paid Nebius models) means "don't pace it".
 _RPM_LIMITS: dict[tuple[str, str], int] = {
     ("gemini", "gemini-3.8-flash"): 5,
     ("gemini", "gemini-3.5-flash-lite"): 15,
     ("gemini", "gemini-3.1-flash-lite"): 15,
-    ("groq", "openai/gpt-oss-120b"): 30,
-    ("groq", "openai/gpt-oss-20b"): 30,
 }
 
 
@@ -90,9 +87,9 @@ class _RateLimiter:
 _rate_limiter = _RateLimiter()
 
 # (provider, model) -> monotonic time until which it is skipped after a
-# quota/rate-limit error. Without this, once a free tier's daily quota is
-# gone every later call still tries that provider first and eats a 429 before
-# falling back. Process-local on purpose: one api and one worker process.
+# quota/rate-limit error. Without this, once a quota is gone every later call
+# still tries that provider first and eats a 429 before falling back.
+# Process-local on purpose: one api and one worker process.
 QUOTA_COOLDOWN_SECONDS = 60.0
 _cooldown_until: dict[tuple[str, str], float] = {}
 
@@ -107,17 +104,6 @@ def _usable_candidates(candidates: list[tuple[str, str]]) -> list[tuple[str, str
     failure."""
     usable = [c for c in candidates if not _in_cooldown(*c)]
     return usable or candidates
-
-# (setting for primary model, setting for fallback model) per role. verify
-# shares classify's tier/fallback, summarize shares reason's.
-_ROLE_MODELS: dict[LLMRole, tuple[str, str]] = {
-    LLMRole.classify: (settings.model_classify, settings.fallback_model_classify),
-    LLMRole.verify: (settings.model_verify, settings.fallback_model_classify),
-    LLMRole.reason: (settings.model_reason, settings.fallback_model_reason),
-    LLMRole.specialist: (settings.model_reason, settings.fallback_model_reason),
-    LLMRole.summarize: (settings.model_summarize, settings.fallback_model_reason),
-    LLMRole.judge: (settings.judge_model, settings.judge_model),
-}
 
 
 @dataclass(frozen=True)
@@ -170,7 +156,7 @@ class AllProvidersFailedError(RuntimeError):
 
 def _build_model(provider: str, model: str) -> BaseChatModel:
     # max_retries=0 on every SDK: the loop in LLMClient.ainvoke owns retries
-    # and fallback. SDK defaults (Gemini 6, Groq 2) retried 429s inside our
+    # and fallback. SDK defaults (Gemini 6, OpenAI 2) retried 429s inside our
     # own retries with their own backoff, so one exhausted quota stalled a
     # step for minutes instead of falling straight through to the next
     # provider. Found when every free tier ran out during parallel evals.
@@ -181,19 +167,16 @@ def _build_model(provider: str, model: str) -> BaseChatModel:
             timeout=settings.llm_timeout_seconds,
             max_retries=0,
         )
-    if provider == "groq":
-        return ChatGroq(
-            model=model,
-            api_key=settings.groq_api_key,
-            timeout=settings.llm_timeout_seconds,
-            max_retries=0,
-        )
-    if provider == "tokenrouter":
-        # OpenAI-compatible endpoint.
+    if provider == "nebius":
+        # OpenAI-compatible endpoint. "model@low" sets the reasoning effort:
+        # thinking models are several times slower with it on, and only some
+        # steps need it.
+        name, _, effort = model.partition("@")
         return ChatOpenAI(
-            model=model,
-            api_key=settings.tokenrouter_api_key,
-            base_url=settings.tokenrouter_base_url,
+            model=name,
+            api_key=settings.nebius_api_key,
+            base_url=settings.nebius_base_url,
+            reasoning_effort=effort or None,
             timeout=settings.llm_timeout_seconds,
             max_retries=0,
         )
@@ -204,7 +187,7 @@ def _build_model(provider: str, model: str) -> BaseChatModel:
 
 def _extract_text(content: object) -> str:
     """Gemini returns content as a list of content blocks (with 'extras' like
-    thought signatures mixed in); Groq/OpenAI-style returns a plain string.
+    thought signatures mixed in); OpenAI-style returns a plain string.
     Normalize both to plain text.
     """
     if isinstance(content, str):
@@ -226,7 +209,7 @@ _QUOTA_MARKERS = (
 
 
 def _is_quota_exhausted(exc: Exception) -> bool:
-    """String-matched rather than an exception-class check: Gemini and Groq
+    """String-matched rather than an exception-class check: Gemini and Nebius
     (OpenAI-style) raise different exception hierarchies for the same kind
     of failure, and matching on the message is simpler than depending on
     both SDKs' internal error taxonomies. A known simplification - a false
@@ -247,7 +230,7 @@ def _is_auth_error(exc: Exception) -> bool:
     """A bad or missing API key fails the same way every time - retrying
     only adds backoff sleeps. Same string-matching trade-off as
     _is_quota_exhausted. Found in the first real eval smoke run: an invalid
-    Groq key cost three retries and ~6s on every judge call.
+    key cost three retries and ~6s on every judge call.
     """
     text = str(exc).lower()
     return any(marker in text for marker in _AUTH_MARKERS)
@@ -260,20 +243,9 @@ def _usage(message: AIMessage) -> tuple[int, int]:
     return usage.get("input_tokens", 0) or 0, usage.get("output_tokens", 0) or 0
 
 
-def _structured_options(provider: str, model: str) -> dict:
-    """How to ask for a typed reply. The default is a forced tool call, which
-    Groq's gpt-oss models get wrong about half the time: they invent a tool
-    name or answer in prose, and Groq rejects it with a 400. Its JSON-schema
-    mode has no tool to get wrong (7 of 7 on the same prompts).
-    """
-    if provider == "groq" and "gpt-oss" in model:
-        return {"method": "json_schema"}
-    return {}
-
-
 def parse_route(route: str) -> list[tuple[str, str]]:
-    """"gemini:gemini-3.5-flash-lite, tokenrouter:deepseek/x" ->
-    [("gemini", "gemini-3.5-flash-lite"), ("tokenrouter", "deepseek/x")].
+    """"nebius:org/model@low, gemini:some-model" ->
+    [("nebius", "org/model@low"), ("gemini", "some-model")].
     Split on the first ':' only - model ids contain '/' but not ':'.
     """
     candidates = []
@@ -289,7 +261,7 @@ def parse_route(route: str) -> list[tuple[str, str]]:
 
 
 def _role_route(role: LLMRole) -> str:
-    return getattr(settings, f"route_{role.value}", "") or ""
+    return getattr(settings, f"route_{role.value}") or settings.llm_route
 
 
 class LLMClient:
@@ -299,26 +271,12 @@ class LLMClient:
 
     def __init__(self, role: LLMRole):
         self.role = role
-        primary_model, fallback_model = _ROLE_MODELS[role]
         if settings.llm_provider == "stub":
             self._candidates: list[tuple[str, str]] = [("stub", "stub")]
-        elif role == LLMRole.judge and settings.route_judge:
-            self._candidates = parse_route(settings.route_judge)
-        elif role == LLMRole.judge:
-            # judge_model is deliberately a different provider from the
-            # system under test, not the same
-            # primary/fallback pair every other role uses - going through
-            # llm_provider first would just be a guaranteed-wrong-model
-            # attempt burning a retry (and quota) before falling back here
-            # anyway.
-            self._candidates = [(settings.judge_provider, primary_model)]
-        elif route := _role_route(role):
-            self._candidates = parse_route(route)
-        else:
-            self._candidates = [
-                (settings.llm_provider, primary_model),
-                (settings.llm_fallback_provider, fallback_model),
-            ]
+            return
+        self._candidates = parse_route(_role_route(role))
+        if not self._candidates:
+            raise ValueError(f"no model for {role.value!r}: set LLM_ROUTE in .env")
 
     async def ainvoke(
         self,
@@ -352,11 +310,13 @@ class LLMClient:
 
                     if structured is not None:
                         runnable = chat.with_structured_output(
-                            structured, include_raw=True, **_structured_options(provider, model)
+                            structured, include_raw=True
                         )
                         result = await runnable.ainvoke(prompt)
                         if result.get("parsing_error"):
                             raise result["parsing_error"]
+                        if result["parsed"] is None:
+                            raise ValueError("model gave no typed reply")
                         raw_message: AIMessage = result["raw"]
                         tokens_in, tokens_out = _usage(raw_message)
                         outcome = LLMOutcome(

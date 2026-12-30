@@ -1,6 +1,7 @@
 # 0009 — Decision model for intent, model per role
 
-**Date:** 2026-12-02 · **Status:** accepted · **Amends:** 0002 (model selection)
+**Date:** 2026-12-02 · **Status:** accepted; the models in point 3 and the
+TokenRouter and Groq parts are replaced by 0016 · **Amends:** 0002 (model selection)
 
 ## Context
 
@@ -67,3 +68,12 @@ debatable (`policy_question` vs `refund_status`).
   so it was not tried.
 - Free tiers: Decision 1 allows 200 RPM / 10K RPD, far above Flash Lite's
   15 RPM / 500 RPD. That also takes one call per ticket off Flash Lite.
+
+## Update, 2026-12-29: Gemini Flash Lite first
+
+TokenRouter stopped accepting our key (401), so every call lost a try before
+falling back. The routes are now Gemini 3.5 Flash Lite, then Gemini 3.1 Flash
+Lite, then Groq `openai/gpt-oss-120b`. Flash Lite was left out before because
+500 requests a day ran out; the two Gemini models have separate limits, and the
+Redis cache makes reruns cheap. The judge moved to Groq, because Gemma 4 31B
+timed out at 45 s. Everything else in this file still holds.

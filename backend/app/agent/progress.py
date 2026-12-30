@@ -3,8 +3,8 @@
 The reply itself is never streamed token by token: every reply has to pass
 the verify groundedness check first (CLAUDE.md non-negotiable #5), so it can
 only be sent once it is whole. What can be sent early is *progress* - "Checking
-your order", "Double-checking the answer" - so a customer waiting 5-15s on a
-free-tier model sees the agent working instead of a frozen chat. See
+your order", "Double-checking the answer" - so a customer waiting several
+seconds sees the agent working instead of a frozen chat. See
 docs/decisions/0008-upgrades.md.
 
 Nodes call emit_progress(config, ...). It is a no-op unless the caller of the

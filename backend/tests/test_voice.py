@@ -1,16 +1,16 @@
 """VoiceAdapter and the generic ResponseStyle formatting it exercises.
-transcribe() itself talks to a real API and was verified live, not
-re-verified here - these mock it, same
-convention as the graph tests mocking the LLM.
+The speech model itself is never called here.
 """
 
+import json
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from app.channels.base import OutboundMessage, ResponseStyle, format_for_style
 from app.channels.voice import VoiceAdapter
-from app.voice.stt import TranscriptionError
+from app.voice.stt import TranscriptionError, transcribe
 
 
 async def test_a_recording_becomes_text_or_says_it_failed(monkeypatch):
@@ -27,6 +27,30 @@ async def test_a_recording_becomes_text_or_says_it_failed(monkeypatch):
     monkeypatch.setattr("app.channels.voice.transcribe", failure)
     with pytest.raises(TranscriptionError):
         await adapter.parse(recording)
+
+
+async def test_a_silent_recording_never_becomes_a_message(monkeypatch):
+    """A silent note once came back as a made-up complaint about a made-up order."""
+    monkeypatch.setattr("app.voice.stt.settings.gemini_api_key", "test")
+    monkeypatch.setattr("app.voice.stt.settings.stt_model", "test-model")
+    said = {"has_speech": True, "transcript": " where is it "}
+    for status, reply, text in [
+        (200, said, "where is it"),
+        (200, {"has_speech": False, "transcript": "my order ORD-1 is wrong"}, None),
+        (200, {"has_speech": True, "transcript": ""}, None),
+        (200, "not the fields we asked for", None),
+        (500, said, None),
+    ]:
+        body = {"candidates": [{"content": {"parts": [{"text": json.dumps(reply)}]}}]}
+        post = AsyncMock(return_value=httpx.Response(status, json=body))
+        monkeypatch.setattr("app.voice.stt.httpx.AsyncClient.post", post)
+        if text:
+            assert await transcribe(b"audio", "audio/webm;codecs=opus") == text
+            sent = post.call_args.kwargs["json"]["contents"][0]["parts"][1]["inline_data"]
+            assert sent["mime_type"] == "audio/webm"
+        else:
+            with pytest.raises(TranscriptionError):
+                await transcribe(b"audio", "audio/webm")
 
 
 async def test_the_reply_goes_to_the_open_chat_window():

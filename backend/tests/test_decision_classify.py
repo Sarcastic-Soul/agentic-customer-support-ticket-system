@@ -56,7 +56,7 @@ async def _noop(*args, **kwargs):
 
 async def test_classify_node_uses_decision_engine(monkeypatch):
     monkeypatch.setattr(classify_mod.settings, "classify_engine", "decision")
-    monkeypatch.setattr(classify_mod.settings, "llm_provider", "tokenrouter")
+    monkeypatch.setattr(classify_mod.settings, "llm_provider", "live")
     monkeypatch.setattr(classify_mod, "emit_progress", _noop)
     recorded = {}
 
@@ -84,7 +84,7 @@ async def test_classify_node_falls_back_to_llm_when_decision_fails(monkeypatch):
     monkeypatch.setattr(classify_mod.settings, "classify_engine", "decision")
     # Non-stub so the decision path is tried; get_llm is faked below, so
     # nothing goes over the network.
-    monkeypatch.setattr(classify_mod.settings, "llm_provider", "tokenrouter")
+    monkeypatch.setattr(classify_mod.settings, "llm_provider", "live")
     monkeypatch.setattr(classify_mod, "emit_progress", _noop)
     monkeypatch.setattr(classify_mod, "record_step", _noop)
 

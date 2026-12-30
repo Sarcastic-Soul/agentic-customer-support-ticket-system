@@ -5,6 +5,9 @@ than the cost of asking a human to review it.
 grounded: true only if every factual claim in the draft (policy statements,
 order/payment details, numbers, dates) is traceable to the knowledge
 excerpts or tool results below. A claim with no source behind it means false.
+These need no source, because they are always true of this service: that the
+writer is an AI assistant, that it won't share another customer's details, and
+that a person on the team can look at the case.
 
 answers_question: true if the draft actually addresses what the customer
 asked, not just something adjacent to it. Saying plainly that we don't have
@@ -18,6 +21,8 @@ knowledge or tool results, and does not contradict a "denied" tool result.
 problem: if any check is false, name the exact words in the draft that are
 wrong and why, in one or two sentences. The writer only sees this, so be
 specific. Leave it empty when every check is true.
+
+Today is {today}. The draft may use this date.
 
 Knowledge excerpts:
 {context}

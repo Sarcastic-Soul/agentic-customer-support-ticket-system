@@ -3,9 +3,9 @@
 Off by default (LLM_CACHE_ENABLED). Live traffic should not be cached: two
 customers can send the same words and need different answers, and the key
 already covers the full prompt, so hits would be rare anyway. Where it pays
-is the eval harness and prompt regression runs - re-running 55 tickets after
-changing one prompt only spends quota on the calls that prompt changed, which
-matters on a 1000-requests-a-day free tier. See docs/decisions/0008-upgrades.md.
+is the eval harness and prompt regression runs - re-running 100 tickets after
+changing one prompt only pays for the calls that prompt changed. See
+docs/decisions/0008-upgrades.md.
 
 The key is a hash of: provider, model, the full prompt or message list, the
 bound tools' schemas and the structured-output schema. Change any of them

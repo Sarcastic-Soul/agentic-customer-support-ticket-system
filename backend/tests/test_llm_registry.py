@@ -7,11 +7,12 @@ import pytest
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 
+from app.llm.pricing import estimate_cost_usd
 from app.llm.registry import (
     AllProvidersFailedError,
     LLMClient,
+    _build_model,
     _RateLimiter,
-    _structured_options,
     _usable_candidates,
     parse_route,
 )
@@ -19,13 +20,15 @@ from app.llm.roles import LLMRole
 
 
 @pytest.fixture(autouse=True)
-def _no_role_routes(monkeypatch):
-    """The real .env may set ROUTE_<ROLE>, which replaces the default pair."""
+def _known_routes(monkeypatch):
+    """The real .env sets its own routes; tests use these two providers."""
     from app.llm.registry import settings
 
+    monkeypatch.setattr(settings, "llm_provider", "live")
+    monkeypatch.setattr(settings, "llm_route", "nebius:big, gemini:small")
+    monkeypatch.setattr(settings, "llm_cache_enabled", False)
     for role in LLMRole:
-        if hasattr(settings, f"route_{role.value}"):
-            monkeypatch.setattr(settings, f"route_{role.value}", "")
+        monkeypatch.setattr(settings, f"route_{role.value}", "")
     # Quota cooldowns are process-global; start every test with none.
     monkeypatch.setattr("app.llm.registry._cooldown_until", {})
 
@@ -62,7 +65,7 @@ def _patch_clock(monkeypatch) -> FakeClock:
 
 @pytest.fixture
 def providers(monkeypatch):
-    """Gemini first, Groq second. Set providers.fail[name] to break one;
+    """Nebius first, Gemini second. Set providers.fail[name] to break one;
     providers.calls lists who was asked, providers.paced who was slowed down."""
 
     class Providers:
@@ -87,10 +90,6 @@ def providers(monkeypatch):
 
     monkeypatch.setattr("app.llm.registry._build_model", build)
     monkeypatch.setattr("app.llm.registry._rate_limiter.wait", wait)
-    for name, value in {
-        "llm_provider": "gemini", "llm_fallback_provider": "groq", "llm_cache_enabled": False,
-    }.items():
-        monkeypatch.setattr(f"app.llm.registry.settings.{name}", value)
     return state
 
 
@@ -105,14 +104,14 @@ async def test_the_offline_model_answers_in_text_and_in_typed_form(monkeypatch):
 
 async def test_a_failing_provider_is_replaced_by_the_next(providers, monkeypatch):
     monkeypatch.setattr("app.llm.registry.settings.llm_max_retries", 1)
-    providers.fail["gemini"] = RuntimeError("down")
+    providers.fail["nebius"] = RuntimeError("down")
     outcome = await LLMClient(LLMRole.classify).ainvoke("hi")
-    assert (outcome.provider, outcome.text) == ("groq", "pong")
+    assert (outcome.provider, outcome.text) == ("gemini", "pong")
     assert (outcome.tokens_in, outcome.tokens_out) == (7, 2)
     # every attempt waits for its turn, not only the first
-    assert providers.calls == providers.paced == ["gemini", "groq"]
+    assert providers.calls == providers.paced == ["nebius", "gemini"]
 
-    providers.fail["groq"] = RuntimeError("down too")
+    providers.fail["gemini"] = RuntimeError("down too")
     with pytest.raises(AllProvidersFailedError):
         await LLMClient(LLMRole.classify).ainvoke("hi")
 
@@ -120,11 +119,11 @@ async def test_a_failing_provider_is_replaced_by_the_next(providers, monkeypatch
 async def test_no_time_is_wasted_on_errors_that_will_not_clear(providers, monkeypatch):
     """Out of quota was once retried with waits in between: a reply took 235s."""
     monkeypatch.setattr("app.llm.registry.settings.llm_max_retries", 3)
-    providers.fail["gemini"] = RuntimeError("429 RESOURCE_EXHAUSTED: quota exceeded")
+    providers.fail["nebius"] = RuntimeError("429 rate_limit_exceeded")
     for _ in range(2):
-        assert (await LLMClient(LLMRole.classify).ainvoke("hi")).provider == "groq"
+        assert (await LLMClient(LLMRole.classify).ainvoke("hi")).provider == "gemini"
     # tried once, then left alone while it cools down
-    assert providers.calls == ["gemini", "groq", "groq"]
+    assert providers.calls == ["nebius", "gemini", "gemini"]
 
     # when every provider is cooling down, trying beats giving up
     both = [("a", "x"), ("b", "y")]
@@ -134,9 +133,9 @@ async def test_no_time_is_wasted_on_errors_that_will_not_clear(providers, monkey
     # a wrong key will not become right either
     monkeypatch.setattr("app.llm.registry._cooldown_until", {})
     providers.calls.clear()
-    providers.fail["gemini"] = RuntimeError("Error code: 401 - invalid_api_key")
+    providers.fail["nebius"] = RuntimeError("Error code: 401 - invalid_api_key")
     await LLMClient(LLMRole.classify).ainvoke("hi")
-    assert providers.calls == ["gemini", "groq"]
+    assert providers.calls == ["nebius", "gemini"]
 
 
 async def test_calls_are_paced_to_the_free_tier(monkeypatch):
@@ -158,20 +157,24 @@ async def test_calls_are_paced_to_the_free_tier(monkeypatch):
 
 def test_each_role_can_have_its_own_route(monkeypatch):
     settings = "app.llm.registry.settings"
-    route = [("gemini", "g-lite"), ("tokenrouter", "deepseek/x-free")]
-    monkeypatch.setattr(f"{settings}.llm_provider", "tokenrouter")
-    monkeypatch.setattr(
-        f"{settings}.route_specialist", "gemini:g-lite, tokenrouter:deepseek/x-free"
-    )
+    monkeypatch.setattr(f"{settings}.route_specialist", "gemini:g-lite, nebius:org/x@low")
+    route = [("gemini", "g-lite"), ("nebius", "org/x@low")]
     assert LLMClient(LLMRole.specialist)._candidates == route
+    assert LLMClient(LLMRole.verify)._candidates == [("nebius", "big"), ("gemini", "small")]
     with pytest.raises(ValueError):
         parse_route("g-lite")
+    # no route at all says what to set, instead of failing on the first message
+    monkeypatch.setattr(f"{settings}.llm_route", "")
+    with pytest.raises(ValueError, match="LLM_ROUTE"):
+        LLMClient(LLMRole.verify)
     # the offline model ignores routes, so offline stays offline
     monkeypatch.setattr(f"{settings}.llm_provider", "stub")
     assert LLMClient(LLMRole.specialist)._candidates == [("stub", "stub")]
 
 
-def test_groq_gpt_oss_gets_typed_replies_without_a_tool_call():
-    assert _structured_options("groq", "openai/gpt-oss-120b") == {"method": "json_schema"}
-    assert _structured_options("groq", "some/other-model") == {}
-    assert _structured_options("gemini", "gemini-3.5-flash-lite") == {}
+def test_the_reasoning_effort_is_split_from_the_model_id(monkeypatch):
+    monkeypatch.setattr("app.llm.registry.settings.nebius_api_key", "test")
+    for route, name, effort in [("org/x@none", "org/x", "none"), ("org/x", "org/x", None)]:
+        chat = _build_model("nebius", route)
+        assert (chat.model_name, chat.reasoning_effort) == (name, effort)
+        assert estimate_cost_usd(route, 10, 10) == estimate_cost_usd(name, 10, 10)

@@ -69,7 +69,7 @@ Run (from backend/, so the app and its .env are found)
 Useful flags: --no-policy-kb (agent gets no tau2 policy text), --max-ai-turns
 (default 60; the product default of 4 would hand off any conversation longer
 than 4 agent turns), --user-route provider:model[,provider:model] (the
-customer simulator's LLM, default TokenRouter DeepSeek then Groq).
+customer simulator's LLM, default the judge's route).
 Outputs: eval/reports/tau2-<tag>.jsonl (one trial per line, with transcript)
 and eval/reports/tau2-<tag>.summary.json.
 
@@ -156,7 +156,7 @@ from app.tools.changes import SWAP_TXN_PREFIX  # noqa: E402
 assert "tau2" in settings.database_url, "settings did not pick up the tau2 database"
 
 def patch_llm_retries(attempts: int) -> None:
-    """Free-tier providers 429 for minutes at a time. The registry fails a call
+    """Providers can 429 for minutes at a time. The registry fails a call
     straight over to the next provider (and gives up when there is none), so a
     storm would restart whole agent turns. This wraps LLMClient.ainvoke in the
     harness only (backend code untouched): when every provider failed, wait
@@ -177,9 +177,6 @@ def patch_llm_retries(attempts: int) -> None:
     LLMClient.ainvoke = with_retries
 
 
-DEFAULT_USER_ROUTE = (
-    "tokenrouter:deepseek/deepseek-v4.1-flash-1017-free,groq:openai/gpt-oss-120b"
-)
 NONCE = str(int(time.time()))
 
 # tau2 order status -> our status (eligibility is read from data, see
@@ -448,7 +445,7 @@ class UserSim:
             except AllProvidersFailedError:
                 if attempt == 5:
                     raise
-                await asyncio.sleep(20 * (attempt + 1))  # free-tier 429s: wait, retry
+                await asyncio.sleep(20 * (attempt + 1))  # 429s: wait, retry
                 continue
             if out.text and out.text.strip():
                 return out.text.strip()
@@ -686,7 +683,7 @@ async def run_conversation(
             ticket_ids.add(ticket_id)
             if customer_id != -1 and ticket_customer != customer_id:
                 raise RuntimeError("identity resolved to an unexpected customer")
-            # A free-tier 429 storm should cost time, not the whole trial:
+            # A 429 storm should cost time, not the whole trial:
             # retry the same turn (same stored message) after a pause.
             for retry in range(ctx["turn_retries"] + 1):
                 try:
@@ -944,7 +941,7 @@ async def main() -> None:
     p.add_argument("--max-ai-turns", type=int, default=60)
     p.add_argument("--max-user-turns", type=int, default=30)
     p.add_argument("--turn-timeout", type=int, default=420)
-    p.add_argument("--user-route", default=DEFAULT_USER_ROUTE)
+    p.add_argument("--user-route", default=settings.route_judge or settings.llm_route)
     p.add_argument("--llm-retries", type=int, default=8)
     p.add_argument("--turn-retries", type=int, default=4)
     p.add_argument("--infra-retries", type=int, default=2)
@@ -1006,11 +1003,11 @@ async def main() -> None:
     meta = {
         "tag": tag, "started_at": datetime.now(UTC).isoformat(),
         "agent_models": {
-            "llm_provider": settings.llm_provider, "model_reason": settings.model_reason,
+            "llm_route": settings.llm_route, "route_judge": settings.route_judge,
             "route_reason": settings.route_reason, "route_specialist": settings.route_specialist,
             "route_verify": settings.route_verify, "route_classify": settings.route_classify,
             "route_summarize": settings.route_summarize,
-            "classify_engine": settings.classify_engine, "judge": settings.judge_model,
+            "classify_engine": settings.classify_engine,
         },
         "user_simulator_route": args.user_route, "policy_kb": not args.no_policy_kb,
         "max_ai_turns": settings.max_ai_turns, "max_tool_calls": settings.max_tool_calls,

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# Overnight proof run. Everything runs one after another, not in parallel:
-# the free LLM tiers reject calls under parallel load (see
-# docs/decisions/0009-decision-model-and-role-routes.md), and time taken is
-# not what this run measures - results and cost are.
+# Overnight proof run. Steps run one after another: they share one database,
+# and each needs it freshly seeded.
 #
 #   1. reset the main DB (migrate + seed)
 #   2. our 100 eval cases           eval/run_eval.py

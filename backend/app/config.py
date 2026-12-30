@@ -38,32 +38,22 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # llm
-    llm_provider: str = "stub"  # tokenrouter | gemini | groq | stub
-    llm_fallback_provider: str = "groq"
-    judge_provider: str = "groq"  # provider for the eval judge only
+    # "stub" = offline fake model, no keys. "live" = the routes below.
+    llm_provider: str = "stub"
+    nebius_api_key: str = ""
+    nebius_base_url: str = "https://api.tokenfactory.nebius.com/v1"
     gemini_api_key: str = ""
-    groq_api_key: str = ""
-    tokenrouter_api_key: str = ""
-    tokenrouter_base_url: str = "https://api.tokenrouter.com/v1"
-
-    model_classify: str = "gemini-3.5-flash-lite"
-    model_reason: str = "gemini-3.5-flash-lite"
-    model_verify: str = "gemini-3.5-flash-lite"
-    model_summarize: str = "gemini-3.5-flash-lite"
-    fallback_model_classify: str = "openai/gpt-oss-20b"
-    fallback_model_reason: str = "openai/gpt-oss-120b"
-    judge_model: str = "openai/gpt-oss-120b"
-    # Optional per-role routes: an ordered, comma-separated list of
-    # provider:model tried in turn, e.g. "gemini:gemini-3.5-flash-lite,
-    # tokenrouter:deepseek/...". Empty = the llm_provider/llm_fallback_provider
-    # pair with the model_* / fallback_model_* ids above. Lets a slow model
-    # serve only the roles where its quality matters.
-    route_classify: str = ""
-    route_reason: str = ""
+    # Which models answer: an ordered, comma-separated list of provider:model
+    # (nebius | gemini), tried in turn. "model@none|low|medium|high" sets the
+    # reasoning effort on Nebius. LLM_ROUTE serves every role; ROUTE_<ROLE>
+    # replaces it for one.
+    llm_route: str = ""
+    route_classify: str = ""  # only when the decision engine below fails
+    route_reason: str = ""  # writes the reply
     route_specialist: str = ""
     route_verify: str = ""
     route_summarize: str = ""
-    route_judge: str = ""  # eval judge; empty = judge_provider:judge_model
+    route_judge: str = ""  # eval only; use another model family than llm_route
     # Intent classification engine: "llm" (classify prompt) or "decision"
     # (Gemini Decisions API - calibrated probabilities, no generated text;
     # falls back to the llm path on any error).
@@ -75,7 +65,7 @@ class Settings(BaseSettings):
     llm_max_retries: int = 3
     # Redis cache of LLM responses keyed on (provider, model, prompt, tools,
     # schema). Off in production - meant for eval reruns and demos, where
-    # the same prompt repeats and free-tier quota is the bottleneck.
+    # the same prompt repeats and only changed prompts should cost money.
     llm_cache_enabled: bool = False
     llm_cache_ttl_seconds: int = 7 * 24 * 3600
 
@@ -136,7 +126,7 @@ class Settings(BaseSettings):
 
     # voice
     voice_enabled: bool = False
-    stt_api_fallback: str = "whisper-large-v3"
+    stt_model: str = ""  # a Gemini model that accepts audio
 
     # eval ablations (Stage 11) - None in production; the eval harness sets
     # this per run to knock out one piece of the pipeline at a time.

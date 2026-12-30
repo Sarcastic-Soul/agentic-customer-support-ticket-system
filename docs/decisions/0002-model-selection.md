@@ -1,6 +1,7 @@
 # 0002 — Model selection and the provider abstraction
 
-**Date:** 2026-09-08 · **Status:** accepted
+**Date:** 2026-09-08 · **Status:** model choice replaced by 0016; model names
+only in `.env`, local embeddings and more than one provider still hold
 
 ## Context
 

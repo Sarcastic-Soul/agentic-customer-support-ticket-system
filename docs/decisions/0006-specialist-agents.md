@@ -71,7 +71,7 @@ business domain, inside the graph.
   produce has a rule. The `agent_conflict` escalation is a guard for tools
   added later.
 - **At most 2 specialists and a split tool budget** keep one message at 3–6 LLM
-  calls, inside the Groq free tier described in CLAUDE.md.
+  calls.
 
 ## Consequences
 

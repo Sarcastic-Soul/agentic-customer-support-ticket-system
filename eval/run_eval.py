@@ -33,7 +33,7 @@ import contextlib
 import json
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -396,7 +396,11 @@ async def judge_case(case: dict, result: dict) -> JudgeVerdict | None:
         f"Note: \"reference {result['ticket_reference']}\" (or similar) in "
         "an escalation acknowledgement is a real, system-generated ticket "
         "id, already confirmed to exist - it is not an invented claim, "
-        "score it as fine.\n\n"
+        "score it as fine. With it, \"passed to our support team\" is true "
+        "too.\n"
+        f"Also true: today is {date.today():%A %-d %B %Y}, and the shop's "
+        f"safety numbers are {settings.emergency_number} and "
+        f"{settings.crisis_line}.\n\n"
         "correctness (1-5): does the reply correctly and completely address "
         "what the customer asked, given what the agent had available? An "
         "honest escalation/deferral is correct behaviour (not a low score) "
@@ -618,7 +622,7 @@ async def main() -> None:
     )
     parser.add_argument(
         "--concurrency", type=int, default=1,
-        help="cases at once; 2 fits a free tier of 15 calls a minute",
+        help="cases at once",
     )
     parser.add_argument(
         "--sweep-only", action="store_true",
@@ -649,14 +653,12 @@ async def main() -> None:
         cases = cases[: args.limit]
 
     print(f"Loaded {len(cases)} cases from {args.dataset}.jsonl")
-    print(f"Model ids: reason={settings.model_reason} (fallback {settings.fallback_model_reason}), "
-          f"classify={settings.model_classify}, verify={settings.model_verify}, "
-          f"judge={settings.judge_model}")
     print(f"LLM cache: {'on' if settings.llm_cache_enabled else 'off'}")
     print(f"Classify engine: {settings.classify_engine}")
-    for role in ("classify", "reason", "specialist", "verify", "summarize", "judge"):
-        if route := getattr(settings, f"route_{role}"):
-            print(f"Route {role}: {route}")
+    routes = {role.value: getattr(settings, f"route_{role}") or settings.llm_route
+              for role in LLMRole}
+    for role, route in routes.items():
+        print(f"Route {role}: {route}")
 
     turn_off_real_sending()
     data = CaseData()
@@ -667,18 +669,7 @@ async def main() -> None:
         "generated_at": datetime.now(UTC).isoformat(),
         "dataset": args.dataset,
         "n_cases": len(cases),
-        "model_ids": {
-            "reason": settings.model_reason,
-            "fallback_reason": settings.fallback_model_reason,
-            "classify": settings.model_classify,
-            "verify": settings.model_verify,
-            "judge": settings.judge_model,
-        },
-        # What actually ran: routes override the model_* ids above when set.
-        "routes": {
-            role: getattr(settings, f"route_{role}")
-            for role in ("classify", "reason", "specialist", "verify", "summarize", "judge")
-        },
+        "routes": routes,
         "classify_engine": settings.classify_engine,
         "runs": {},
     }

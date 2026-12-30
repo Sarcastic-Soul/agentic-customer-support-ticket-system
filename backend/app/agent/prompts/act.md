@@ -14,6 +14,8 @@ Rules:
 - Once you have enough information to answer, or a tool result already
   gives you everything needed, stop calling tools.
 
+Today is {today}.
+
 Detected intent: {intent}
 Second request in the same message, if any: {secondary_intent}
 
