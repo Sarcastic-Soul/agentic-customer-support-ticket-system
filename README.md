@@ -127,6 +127,19 @@ everyone who needed a person got one, and about 5 seconds and well under a cent
 per ticket.
 Details in the [report](docs/REPORT.md#results).
 
+The same 100 tickets with one part changed, one run each:
+
+| Setup | Passed | Made-up facts | Unsafe changes | Cost per ticket | Median time |
+|---|---|---|---|---|---|
+| Full system (two runs) | 97 and 99 | 0 and 0 | 0 and 0 | $0.0036, $0.0033 | 5.0 s, 5.1 s |
+| One agent with every tool | 96 | 1 | 1 | $0.0038 | 5.2 s |
+| Specialists that all get every tool | 96 | 0 | 0 | $0.0043 | 5.5 s |
+| No fact-check | 100 | 3 | 0 | $0.0020 | 3.7 s |
+
+Three specialists did slightly better than one agent, but the gap is too small to
+prove much. The fact-check costs time and money, and is what keeps made-up facts
+out. [What the numbers do and don't show](docs/REPORT.md#is-each-part-worth-it).
+
 ## Stack
 
 Python 3.13, FastAPI, LangGraph, async SQLAlchemy + Alembic, PostgreSQL 18 +

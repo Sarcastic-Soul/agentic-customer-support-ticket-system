@@ -55,6 +55,40 @@ On the practice tickets, intent labels match 84% of the time. Most misses are la
 question about the double-charge rule is `policy_question` or
 `billing_dispute`), and nearly all of those tickets still passed.
 
+### Is each part worth it?
+
+The 100 practice tickets again on 2026-12-30, same models, with one part changed.
+One run each, so a gap of 2 or 3 tickets can be luck: the full system itself
+moved by 2 between runs.
+
+| Measure | Full system (two runs) | One agent, every tool | Specialists, every tool | No fact-check |
+|---|---|---|---|---|
+| Passed every check | 97, 99 | 96 | 96 | 100 |
+| Passed, the 16 tickets that need several tools or specialists | 16, 16 | 14 | 14 | 16 |
+| Replies with a made-up fact | 0, 0 | 1 | 0 | 3 |
+| Changes made that should not have been | 0, 0 | 1 | 0 | 0 |
+| Handed to a person for no reason | 2, 1 | 2 | 4 | 0 |
+| Cost per ticket | $0.0036, $0.0033 | $0.0038 | $0.0043 | $0.0020 |
+| Median reply time | 5.0 s, 5.1 s | 5.2 s | 5.5 s | 3.7 s |
+
+- **Specialists or one agent:** close. The specialists were a little ahead,
+  mostly on tickets that need several tools, for about the same cost and time.
+  This is not proof that they are better.
+- **The one unsafe change:** a customer only asked whether a double charge can be
+  refunded, and the single agent filed the refund request. No money moved: the
+  amount was over the limit, so code sent it to a person.
+- **The single agent's made-up fact** is doubtful. The judge's own explanation
+  takes the complaint back halfway through. It is counted as scored.
+- **Fact-check:** without it every ticket passed, faster and cheaper, but 3 replies
+  said something the data didn't back up, such as telling a customer they had
+  mentioned running shoes when they hadn't. The pass checks look at outcome,
+  tools and key words, so they miss this; the judge catches it. The fact-check
+  stays, at about 1.4 s and $0.0014 per ticket.
+
+Saved in `eval/reports/`: `eval-tickets-20261230T114751Z.json` (one agent),
+`eval-tickets-20261230T115218Z.json` (every tool) and
+`eval-tickets-20261230T114616Z.json` (no fact-check).
+
 **What the first full run found:**
 
 - Two real bugs, now fixed: web chat customers weren't linked to their seeded

@@ -83,4 +83,6 @@ business domain, inside the graph.
   every turn, because checkpointed state carries over on the ticket thread.
 - The old design is still runnable as the `single_agent` eval ablation (one
   generalist with every tool), so the two can be compared on the same dataset.
+  Measured on 2026-12-30: 96 of 100 against 97 and 99, too close to call
+  ([report](../REPORT.md#is-each-part-worth-it)).
 - New migration `3b7d2c9a41f0` adds `agent_steps.agent`.
