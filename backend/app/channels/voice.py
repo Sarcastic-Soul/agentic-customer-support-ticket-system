@@ -58,4 +58,4 @@ class VoiceAdapter:
         # Short sentences, no markdown, no URLs. Enforced generically for every
         # non-markdown channel by app/channels/base.py:format_for_style, called
         # from respond_node.
-        return ResponseStyle(max_length=400, markdown=False, latency_budget_ms=20_000)
+        return ResponseStyle(max_length=400, markdown=False)

@@ -27,10 +27,6 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # a day: one login per shift
 _security = HTTPBearer()
 
 
-def hash_password(password: str) -> str:
-    return _ph.hash(password)
-
-
 def verify_password(password: str, password_hash: str) -> bool:
     try:
         return _ph.verify(password_hash, password)

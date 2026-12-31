@@ -22,11 +22,10 @@ class Channel(StrEnum):
 
 
 class ResponseStyle(BaseModel):
-    """Per-channel rendering constraints - length budget, formatting, latency."""
+    """Per-channel rendering constraints - length budget, formatting."""
 
     max_length: int
     markdown: bool = False
-    latency_budget_ms: int = 10_000
 
 
 class Attachment(BaseModel):

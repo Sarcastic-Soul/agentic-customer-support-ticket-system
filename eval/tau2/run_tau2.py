@@ -177,7 +177,6 @@ def patch_llm_retries(attempts: int) -> None:
     LLMClient.ainvoke = with_retries
 
 
-NONCE = str(int(time.time()))
 
 # tau2 order status -> our status (eligibility is read from data, see
 # build_order: only pending orders get a cancel window, only delivered a

@@ -163,4 +163,4 @@ class EmailAdapter:
             return to_address, in_reply_to, subject
 
     def style(self) -> ResponseStyle:
-        return ResponseStyle(max_length=4000, markdown=False, latency_budget_ms=60_000)
+        return ResponseStyle(max_length=4000, markdown=False)

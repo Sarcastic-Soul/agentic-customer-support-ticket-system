@@ -123,4 +123,4 @@ class WhatsAppAdapter:
     def style(self) -> ResponseStyle:
         # WhatsApp doesn't hard-cap message length, but short replies suit
         # the medium and keep well clear of the ~4096 char message limit.
-        return ResponseStyle(max_length=1000, markdown=False, latency_budget_ms=10_000)
+        return ResponseStyle(max_length=1000, markdown=False)

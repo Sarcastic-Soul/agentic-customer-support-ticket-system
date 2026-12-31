@@ -52,4 +52,4 @@ class WebAdapter:
         return DeliveryReceipt(ok=True)
 
     def style(self) -> ResponseStyle:
-        return ResponseStyle(max_length=2000, markdown=True, latency_budget_ms=15_000)
+        return ResponseStyle(max_length=2000, markdown=True)

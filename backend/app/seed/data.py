@@ -33,7 +33,6 @@ LAST_NAMES = [
 ]
 
 CARRIERS = ["Delhivery", "BlueDart", "Ekart", "XpressBees"]
-CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Pune", "Chennai", "Kolkata"]
 
 
 @dataclass

@@ -312,19 +312,6 @@ async def resolve_escalation(
     return {"resolved": True}
 
 
-@router.get("/stats")
-async def queue_stats(session: AsyncSession = Depends(get_session)) -> dict:
-    rows = (
-        await session.execute(
-            select(Escalation.priority, Escalation.reason_code).where(Escalation.status == "queued")
-        )
-    ).all()
-    return {
-        "queued": len(rows),
-        "by_priority": {p: sum(1 for row in rows if row[0] == p) for p in PRIORITY_ORDER},
-    }
-
-
 # ---------- refund approval queue ----------
 #
 # Refunds the AI may not approve itself (over the ceiling, or no matching

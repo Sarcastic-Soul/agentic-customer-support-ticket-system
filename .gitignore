@@ -21,7 +21,7 @@ dist/
 *.sqlite
 *.db
 pgdata/
-.models/            # fastembed / parakeet model cache
+.models/            # fastembed model cache
 
 # eval output
 eval/reports/*.json
