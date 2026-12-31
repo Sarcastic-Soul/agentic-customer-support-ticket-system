@@ -34,6 +34,8 @@ conversation.*
 
 ## What it does
 
+- **Real actions, not just answers.** Cancel, return or exchange an order, swap
+  items, change an address, ask for a refund, trace a late parcel, write out an invoice.
 - **Specialist agents** for orders, delivery and payments work side by side on
   one message.
 - **Agents propose, code decides.** Rules, limits and disagreements between

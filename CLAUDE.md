@@ -49,7 +49,7 @@ decisions before "fixing" something that looks odd.
   rules with the AI switched off. Stub model only.
 - **Demo screen:** `/demo` shows the chat next to a live, plain-English view of
   the run (`api/demo.py`, only with `ENV=dev`).
-- **Tests:** ~110 backend pytest tests (rules as tables, shared builders in `tests/shop.py`; add a row before adding a test) plus Playwright e2e with a mocked API.
+- **Tests:** ~120 backend pytest tests (rules as tables, shared builders in `tests/shop.py`; add a row before adding a test) plus Playwright e2e with a mocked API.
 
 ## Scope: a product for one small shop, run locally
 

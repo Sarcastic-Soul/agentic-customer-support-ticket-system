@@ -95,6 +95,7 @@ that?" screen in the admin console and the evaluation harness. Langfuse
 | Web chat | Customers | Chat, with live progress ("Searching our help articles...") |
 | Console | Support staff | Queue of handoffs, approvals, reply or return to AI |
 | Admin | Team leads | Ticket list with the AI's reasoning trace, metrics, help-article editor |
+| MCP server | Developers | Lets an MCP client such as Claude Code look up one customer's orders and payments. Read-only ([0017](decisions/0017-mcp-server.md)) |
 
 ## Tech in one line each
 
@@ -114,4 +115,6 @@ that?" screen in the admin console and the evaluation harness. Langfuse
 | AI agent | `backend/app/agent/` |
 | Business tools | `backend/app/tools/` |
 | Rules (`authorize()`, conflicts, safety triggers) | `backend/app/policy/` |
+| MCP server | `backend/app/mcp_server.py` |
 | Frontend | `frontend/src/` |
+| The diagram above | `docs/architecture-overview.py` draws it: `uv run docs/architecture-overview.py` |
